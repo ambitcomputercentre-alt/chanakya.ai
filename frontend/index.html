@@ -1,0 +1,171 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>StudyMate AI</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Atkinson+Hyperlegible:wght@400;700&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#eef2f6;--card:#fff;--text:#12202e;--muted:#5d6b7a;--brand:#0b6e8a;--brand-text:#fff;--warn:#b45309;--line:#d5dde6;--mine:#d9eef4}
+@media (prefers-color-scheme:dark){:root{--bg:#0e1620;--card:#162331;--text:#e6edf4;--muted:#93a3b4;--brand:#3cb4d3;--brand-text:#06222c;--warn:#f0b04a;--line:#27384a;--mine:#1c3a48}}
+*{box-sizing:border-box}
+body{margin:0;font:16px/1.5 "Atkinson Hyperlegible",system-ui,sans-serif;background:var(--bg);color:var(--text)}
+header{display:flex;align-items:center;justify-content:space-between;padding:14px 20px;background:var(--card);border-bottom:1px solid var(--line)}
+header h1{font-size:20px;margin:0}
+nav{display:flex;gap:4px;padding:10px 20px 0;overflow-x:auto}
+nav button{border:0;background:none;color:var(--muted);font:inherit;padding:10px 14px;border-bottom:3px solid transparent;cursor:pointer;white-space:nowrap}
+nav button.on{color:var(--text);border-color:var(--brand);font-weight:700}
+main{max-width:900px;margin:0 auto;padding:20px}
+.card{background:var(--card);border:1px solid var(--line);border-radius:10px;padding:18px;margin-bottom:16px}
+h2{font-size:18px;margin:0 0 12px}
+form{display:grid;grid-template-columns:repeat(auto-fit,minmax(160px,1fr));gap:10px;align-items:end}
+label{display:grid;gap:4px;font-size:14px;color:var(--muted)}
+input,select,textarea{font:inherit;color:var(--text);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px}
+textarea{grid-column:1/-1;min-height:90px}
+button.btn{font:inherit;font-weight:700;background:var(--brand);color:var(--brand-text);border:0;border-radius:6px;padding:9px 16px;cursor:pointer}
+button.link{font:inherit;background:none;border:0;color:var(--brand);cursor:pointer;padding:2px 6px}
+button.link.del{color:var(--warn)}
+:focus-visible{outline:3px solid var(--brand);outline-offset:2px}
+table{width:100%;border-collapse:collapse}
+th,td{text-align:left;padding:8px 6px;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:14px;color:var(--muted);font-weight:400}
+.done td:not(:last-child){text-decoration:line-through;color:var(--muted)}
+.empty{color:var(--muted)}
+.low{color:var(--warn);font-weight:700}
+.err{color:var(--warn);min-height:1.4em;margin:8px 0 0}
+.auth{max-width:380px;margin:8vh auto;padding:0 20px}
+.auth form{grid-template-columns:1fr}
+#log{height:52vh;overflow-y:auto;display:flex;flex-direction:column;gap:8px;padding:4px}
+.msg{max-width:80%;padding:9px 13px;border-radius:12px;background:var(--bg);white-space:pre-wrap}
+.msg.me{align-self:flex-end;background:var(--mine)}
+#chatform{display:flex;gap:8px;margin-top:12px}
+#chatform input{flex:1}
+@media (prefers-reduced-motion:no-preference){.msg{animation:in .15s ease-out}@keyframes in{from{opacity:0;transform:translateY(4px)}}}
+</style>
+</head>
+<body>
+<div id="app"></div>
+<script>
+const $ = s => document.querySelector(s);
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+let token = localStorage.getItem("token"), tab = "dashboard", chatLog = [], mode = "login";
+
+const SECTIONS = {
+  assignments: {label: "Assignments", add: "Add assignment", cols: [["title","Title"],["subject","Subject"],["due","Due"]],
+    f: [["title","Title"],["subject","Subject"],["due","Due date","date"]]},
+  timetable: {label: "Timetable", add: "Add class", cols: [["day","Day"],["start_time","Start"],["end_time","End"],["subject","Subject"],["room","Room"]],
+    f: [["day","Day","select",["Mon","Tue","Wed","Thu","Fri","Sat"]],["start_time","Start","time"],["end_time","End","time"],["subject","Subject"],["room","Room"]]},
+  attendance: {label: "Attendance", add: "Save attendance", cols: [["subject","Subject"],["date","Date"],["present","Status"]],
+    f: [["subject","Subject"],["date","Date","date"],["present","Status","select",[["1","Present"],["0","Absent"]]]]},
+  notes: {label: "Notes", add: "Save note", cols: [["title","Title"],["subject","Subject"],["content","Note"]],
+    f: [["title","Title"],["subject","Subject"],["content","Note","textarea"]]},
+  marks: {label: "Marks", add: "Save marks", cols: [["subject","Subject"],["exam","Exam"],["score","Score"],["max_score","Out of"]],
+    f: [["subject","Subject"],["exam","Exam"],["score","Score","number"],["max_score","Out of","number"]]},
+};
+const TABS = [["dashboard","Dashboard"], ...Object.entries(SECTIONS).map(([k,v]) => [k, v.label]), ["chat","Ask StudyMate"]];
+
+async function api(path, method = "GET", body) {
+  const r = await fetch("/api" + path, {method, headers: {"Content-Type":"application/json", Authorization:"Bearer " + token},
+    body: body ? JSON.stringify(body) : undefined});
+  const d = await r.json().catch(() => ({}));
+  if (r.status === 401 && token) { logout(); throw new Error("Please log in again"); }
+  if (!r.ok) throw new Error(d.detail || "Something went wrong");
+  return d;
+}
+function logout() { localStorage.removeItem("token"); token = null; render(); }
+
+/* ---------- auth screen ---------- */
+function authView() {
+  const reg = mode === "register";
+  $("#app").innerHTML = `<div class="auth"><div class="card"><h2>${reg ? "Create your StudyMate account" : "Log in to StudyMate"}</h2>
+  <form id="af">
+    ${reg ? `<label>Name<input name="name" required></label>
+    <label>WhatsApp number with country code<input name="phone" placeholder="919876543210" inputmode="numeric" required></label>` : ""}
+    <label>Email<input name="email" type="email" required></label>
+    <label>Password<input name="password" type="password" minlength="6" required></label>
+    <button class="btn">${reg ? "Create account" : "Log in"}</button>
+  </form><p class="err" id="err" role="alert"></p>
+  <button class="link" id="sw">${reg ? "I already have an account" : "Create an account"}</button></div></div>`;
+  $("#sw").onclick = () => { mode = reg ? "login" : "register"; authView(); };
+  $("#af").onsubmit = async e => {
+    e.preventDefault();
+    try {
+      const d = await api(reg ? "/register" : "/login", "POST", Object.fromEntries(new FormData(e.target)));
+      token = d.token; localStorage.setItem("token", token); render();
+    } catch (x) { $("#err").textContent = x.message; }
+  };
+}
+
+/* ---------- app shell ---------- */
+async function render() {
+  if (!token) return authView();
+  let me; try { me = await api("/me"); } catch { return authView(); }
+  $("#app").innerHTML = `<header><h1>StudyMate AI</h1><span>${esc(me.name)} <button class="link" id="out">Log out</button></span></header>
+  <nav>${TABS.map(([k,l]) => `<button data-t="${k}" class="${k===tab?"on":""}">${l}</button>`).join("")}</nav><main id="main"></main>`;
+  $("#out").onclick = logout;
+  document.querySelectorAll("nav button").forEach(b => b.onclick = () => { tab = b.dataset.t; render(); });
+  if (tab === "dashboard") return dashboard();
+  if (tab === "chat") return chatView();
+  return sectionView(tab);
+}
+
+async function dashboard() {
+  const [as, att, tt] = await Promise.all([api("/data/assignments"), api("/attendance-summary"), api("/data/timetable")]);
+  const days = ["Sun","Mon","Tue","Wed","Thu","Fri","Sat"], today = days[new Date().getDay()];
+  const pending = as.filter(a => !a.done).sort((a,b) => (a.due||"9").localeCompare(b.due||"9")).slice(0,5);
+  const classes = tt.filter(c => c.day === today).sort((a,b) => (a.start_time||"").localeCompare(b.start_time||""));
+  $("#main").innerHTML = `
+  <div class="card"><h2>Today's classes (${today})</h2>${classes.length ? `<table>${classes.map(c =>
+    `<tr><td>${esc(c.start_time)}–${esc(c.end_time)}</td><td>${esc(c.subject)}</td><td>${esc(c.room)}</td></tr>`).join("")}</table>`
+    : `<p class="empty">No classes today. Add your timetable or ask StudyMate to do it.</p>`}</div>
+  <div class="card"><h2>Next deadlines</h2>${pending.length ? `<table>${pending.map(a =>
+    `<tr><td>${esc(a.title)}</td><td>${esc(a.subject)}</td><td>${esc(a.due)}</td></tr>`).join("")}</table>`
+    : `<p class="empty">Nothing pending.</p>`}</div>
+  <div class="card"><h2>Attendance</h2>${att.length ? `<table>${att.map(a =>
+    `<tr><td>${esc(a.subject)}</td><td class="${a.percent<75?"low":""}">${a.percent}%</td><td>${a.attended}/${a.total} classes</td></tr>`).join("")}</table>`
+    : `<p class="empty">No attendance recorded yet.</p>`}</div>`;
+}
+
+async function sectionView(name) {
+  const S = SECTIONS[name], rows = await api("/data/" + name);
+  const field = ([k,l,t="text",opts]) => t === "textarea" ? `<textarea name="${k}" placeholder="${l}" aria-label="${l}"></textarea>`
+    : t === "select" ? `<label>${l}<select name="${k}">${opts.map(o => Array.isArray(o) ? `<option value="${o[0]}">${o[1]}</option>` : `<option>${o}</option>`).join("")}</select></label>`
+    : `<label>${l}<input name="${k}" type="${t}" ${t==="number"?'step="any"':""}></label>`;
+  const cell = (r,k) => k === "present" ? (r.present ? "Present" : "Absent") : esc(r[k]);
+  $("#main").innerHTML = `<div class="card"><h2>${S.add}</h2><form id="f">${S.f.map(field).join("")}<button class="btn">${S.add}</button></form><p class="err" id="err" role="alert"></p></div>
+  <div class="card"><h2>${S.label}</h2>${rows.length ? `<table><tr>${S.cols.map(c => `<th>${c[1]}</th>`).join("")}<th></th></tr>${rows.map(r =>
+    `<tr class="${r.done?"done":""}">${S.cols.map(c => `<td>${cell(r,c[0])}</td>`).join("")}<td>
+    ${name==="assignments" && !r.done ? `<button class="link" data-done="${r.id}">Mark done</button>` : ""}
+    <button class="link del" data-del="${r.id}">Delete</button></td></tr>`).join("")}</table>`
+    : `<p class="empty">Nothing here yet. Add one above, or tell StudyMate on chat or WhatsApp.</p>`}</div>`;
+  $("#f").onsubmit = async e => {
+    e.preventDefault();
+    const d = Object.fromEntries(new FormData(e.target));
+    ["present","score","max_score"].forEach(k => { if (k in d) d[k] = d[k] === "" ? null : Number(d[k]); });
+    try { await api("/data/" + name, "POST", d); sectionView(name); } catch (x) { $("#err").textContent = x.message; }
+  };
+  document.querySelectorAll("[data-del]").forEach(b => b.onclick = async () => { await api(`/data/${name}/${b.dataset.del}`, "DELETE"); sectionView(name); });
+  document.querySelectorAll("[data-done]").forEach(b => b.onclick = async () => { await api(`/data/${name}/${b.dataset.done}`, "PATCH", {done: 1}); sectionView(name); });
+}
+
+function chatView() {
+  $("#main").innerHTML = `<div class="card"><h2>Ask StudyMate</h2><div id="log" aria-live="polite"></div>
+  <form id="chatform"><input id="msg" placeholder="e.g. Add DBMS assignment due Friday" aria-label="Message" autocomplete="off"><button class="btn">Send</button></form></div>`;
+  const log = $("#log");
+  const draw = () => { log.innerHTML = chatLog.length ? chatLog.map(m => `<div class="msg ${m.me?"me":""}">${esc(m.t)}</div>`).join("")
+    : `<p class="empty">Ask about your timetable, deadlines, attendance, notes or marks. You can message the same assistant on WhatsApp.</p>`; log.scrollTop = log.scrollHeight; };
+  draw();
+  $("#chatform").onsubmit = async e => {
+    e.preventDefault();
+    const t = $("#msg").value.trim(); if (!t) return;
+    $("#msg").value = ""; chatLog.push({me: true, t}); chatLog.push({t: "Thinking…"}); draw();
+    try { chatLog[chatLog.length-1].t = (await api("/chat", "POST", {message: t})).reply; }
+    catch (x) { chatLog[chatLog.length-1].t = x.message; }
+    draw();
+  };
+}
+render();
+</script>
+</body>
+</html>
