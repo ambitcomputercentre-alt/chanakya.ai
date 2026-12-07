@@ -43,3 +43,4 @@ StudyMate.ai works out-of-the-box with zero API keys using its built-in SQLite d
 ```bash
 npm test
 ```
+"# studymate.ai" 
