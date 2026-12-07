@@ -1,39 +1,45 @@
-# StudyMate AI
+# StudyMate.ai — Unified College Student Hub & WhatsApp AI
 
-One AI assistant for a student's college life, on a website and on WhatsApp. Both use the same
-backend and the same AI tools, so anything done in chat shows up on the website and vice versa.
+StudyMate.ai is a full-stack college productivity web application powered by **one central AI agent** that manages all of a student's academic activities — both inside the web app and directly through **WhatsApp** (similar to chatting with Meta AI inside WhatsApp).
 
-## Run it locally
+## What It Includes
+
+### College Activity Sections
+1. **Dashboard** — Today's classes, urgent deadlines, attendance alerts, upcoming campus events, and live WhatsApp AI actions feed.
+2. **Courses & Attendance** — Track subjects, credits, syllabus summaries, estimated GPA, `+ Attended` / `+ Missed` logs, and safe-skip / classes-needed calculations against your target percentage.
+3. **Assignments, Labs & Exams** — Track status (`pending`, `in_progress`, `completed`), priority, due dates, and source badges (`via WhatsApp`, `via AI`, `web`).
+4. **Timetable & Campus Events** — Weekly Mon–Sat class schedule plus college clubs, hackathons, and workshops with RSVP tracking.
+5. **Notes & Revision Vault** — Searchable subject notes with automatic AI summary highlights and tags.
+6. **StudyMate AI Command Center** — In-app chat & top quick-AI bar with real-time database action badges.
+7. **WhatsApp AI Hub & Live Simulator** — Meta AI-style WhatsApp phone simulator synced directly to the live SQLite database, plus Meta Cloud API & Twilio webhook endpoints and live webhook payload logs.
+
+## Running Locally
+
 ```bash
-python -m venv venv && source venv/bin/activate      # Windows: venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env                                  # add your ANTHROPIC_API_KEY
-cd backend && uvicorn main:app --reload
+# 1. Install dependencies
+npm install
+
+# 2. Start both the API/WhatsApp server (port 3001) and Vite frontend (port 5173)
+npm run dev
 ```
-Open http://localhost:8000, create an account, and use the sections or the "Ask StudyMate" tab.
 
-## Connect WhatsApp
-1. developers.facebook.com > create an app (type: Business) > add the **WhatsApp** product.
-2. In **API Setup** copy the temporary access token and the Phone number ID into `.env`
-   (`WHATSAPP_TOKEN`, `WHATSAPP_PHONE_ID`). For production create a permanent System User token.
-3. Expose your local server: `ngrok http 8000`.
-4. In WhatsApp > **Configuration** set Callback URL to `https://<your-ngrok-url>/webhook` and the Verify token to
-   the value of `WHATSAPP_VERIFY_TOKEN`. Subscribe to the **messages** field.
-5. Add your own number as a test recipient, then message the bot number from the same number you used to sign up.
-   (Sign up with country code and no + or spaces, e.g. `919876543210`.)
+Or build and serve everything from the Node server on port `3001`:
 
-Students are matched to accounts by phone number. Replies to students who messaged in the last 24 hours are free-form;
-bot-initiated reminders need approved message templates.
+```bash
+npm run build
+npm start
+```
 
-## Files
-- `backend/main.py`: REST API, login, WhatsApp webhook
-- `backend/agent.py`: Claude with tools (add/list assignments, timetable, attendance, notes, marks)
-- `backend/db.py`: SQLite database and queries
-- `backend/whatsapp.py`: sends WhatsApp replies
-- `frontend/index.html`: the website
+## Connecting Real AI & WhatsApp (Optional)
 
-## Before real users
-- Move from SQLite to PostgreSQL, and hash/rotate auth tokens with expiry (or use Supabase Auth).
-- Set `WHATSAPP_APP_SECRET` so webhook signatures are checked.
-- Add HTTPS hosting (Render, Railway, or a VPS) and a rate limit on `/api/chat`.
-- Next features: PDF upload and "ask my notes", exam reminders via WhatsApp templates, announcements.
+StudyMate.ai works out-of-the-box with zero API keys using its built-in SQLite database (`data/studymate.db`) and local tool-calling agent. To upgrade to cloud LLMs or live WhatsApp messaging, copy `.env.example` to `.env` (or use **Profile, AI & WhatsApp Setup** in the app):
+
+- **Google Gemini / OpenAI**: Set `GEMINI_API_KEY` or `OPENAI_API_KEY` to enable multi-step LLM function calling across all sections.
+- **Meta WhatsApp Cloud API**: Expose your server (e.g. via `ngrok` or deployment), set your webhook URL to `https://<your-domain>/api/whatsapp/webhook` with `WHATSAPP_VERIFY_TOKEN`, and configure `WHATSAPP_ACCESS_TOKEN` + `WHATSAPP_PHONE_NUMBER_ID`.
+- **Twilio WhatsApp Sandbox**: Point the sandbox incoming webhook to `https://<your-domain>/api/whatsapp/twilio`.
+
+## Tests
+
+```bash
+npm test
+```
