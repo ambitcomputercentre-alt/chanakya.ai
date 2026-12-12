@@ -1,5 +1,6 @@
 import { db, getSetting } from './db.js';
 import { TOOL_DECLARATIONS, executeTool, findCourseByQuery } from './tools.js';
+import { splitModules } from './question-bank.js';
 
 function buildSystemPrompt(channel, profile) {
   const today = new Date().toISOString().slice(0, 10);
@@ -13,7 +14,11 @@ function buildSystemPrompt(channel, profile) {
 Today is ${weekday}, ${today}. Target attendance: ${profile?.attendance_target || 75}%.
 
 You directly manage the student's entire college workspace: courses, attendance, assignments & exams, weekly timetable, campus events/clubs, study notes, GPA, and study planning.
-ALWAYS use your tools to read real data or perform updates before answering — never invent classes, deadlines, or attendance numbers.
+ALWAYS use your tools to read real data or perform updates before answering — never invent classes, deadlines, attendance numbers, or marks.
+When a student says they attended or missed a class, call mark_attendance so it shows on their dashboard.
+Before or when discussing exams, call check_exam_readiness; if a subject has no study material, say so plainly and ask the student to send their notes.
+When the student sends study material (modules/units), save it with create_note using the module number. When they ask for a question bank or important questions, call generate_question_bank and reply with the final bank grouped by module with 2/5/10 mark questions.
+Marks come only from staff uploads — read them with list_marks and never guess them.
 ${channelNote}`;
 }
 
@@ -196,6 +201,86 @@ export function runBuiltInSmartAgent(message, context) {
     return res;
   };
 
+  // 0a. Student sends study material for one or more modules ("DSA Module 1: ... Module 2: ...")
+  if (/\b(module|unit)\s*\d+/i.test(lower) && !/\b(question\s*bank|important\s+questions|practice\s+questions)\b/i.test(lower)) {
+    const course = extractCourseHint(text);
+    const parts = splitModules(text).filter((p) => p.content.length >= 25);
+    if (course && parts.length) {
+      parts.forEach((p) =>
+        track('create_note', {
+          title: `${course.code} — Module ${p.module}`,
+          content: p.content,
+          course_query: course.code,
+          tags: `${course.code.toLowerCase()},module-${p.module}`,
+          module: p.module,
+        })
+      );
+      const mods = parts.map((p) => p.module).join(', ');
+      return {
+        reply: `Saved your *${course.code}* study material for module(s) *${mods}* to the Notes Vault.\nSay _"Make a question bank for ${course.name} modules ${parts[0].module}-${parts[parts.length - 1].module}"_ whenever you're ready.`,
+        actionsTaken,
+        toolResults,
+        providerUsed: 'studymate-local-agent',
+      };
+    }
+  }
+
+  // 0b. Question bank
+  if (/\b(question\s*bank|important\s+questions|practice\s+questions|expected\s+questions)\b/i.test(lower)) {
+    const course = extractCourseHint(text);
+    if (!course) {
+      const list = track('list_courses', {});
+      return {
+        reply: `Which subject should I build the question bank for? Your courses: ${list.data.courses.map((c) => `${c.code} (${c.name})`).join(', ')}.`,
+        actionsTaken,
+        toolResults,
+        providerUsed: 'studymate-local-agent',
+      };
+    }
+    const res = track('generate_question_bank', { course_query: course.code, modules: text });
+    if (!res.ok) {
+      return {
+        reply: `📚 I don't have study material for *${course.code} — ${course.name}* yet, so I can't build a question bank.\nPlease send your notes here, one module at a time, like:\n_"${course.code} Module 1: <paste notes>"_\nThen ask me again.`,
+        actionsTaken,
+        toolResults,
+        providerUsed: 'studymate-local-agent',
+      };
+    }
+    return { reply: res.data.formatted, actionsTaken, toolResults, providerUsed: 'studymate-local-agent' };
+  }
+
+  // 0c. Exam readiness / missing study material
+  if (/\b(study\s+material|exam\s+(readiness|prep|preparation)|am\s+i\s+ready|ready\s+for\s+(the\s+)?exam|missing\s+(notes|material)|do\s+i\s+have\s+(the\s+)?notes)\b/i.test(lower)) {
+    const res = track('check_exam_readiness', { days: 14 });
+    const lines = [];
+    for (const a of res.data.missingMaterial) {
+      lines.push(`• *${a.course_code} — ${a.course_name}*: ${a.title} in *${a.daysLeft} day(s)* (${a.due_date}) — ❌ no study material`);
+    }
+    if (!res.data.upcomingExams.length) {
+      return { reply: `No exams in the next 2 weeks. You're clear!`, actionsTaken, toolResults, providerUsed: 'studymate-local-agent' };
+    }
+    if (!lines.length) {
+      return { reply: `✅ All your upcoming exams have study material saved. Want a question bank for any of them?`, actionsTaken, toolResults, providerUsed: 'studymate-local-agent' };
+    }
+    return {
+      reply: `⚠️ You have exams coming up without study material:\n${lines.join('\n')}\n\nPlease arrange the notes and send them here (e.g. _"CN Module 1: ..."_). Once I have them I'll build a question bank for you.`,
+      actionsTaken,
+      toolResults,
+      providerUsed: 'studymate-local-agent',
+    };
+  }
+
+  // 0d. Marks uploaded by staff
+  if (/\b(marks|scored|score|my\s+results?)\b/i.test(lower)) {
+    const course = extractCourseHint(text);
+    const res = track('list_marks', course ? { course_query: course.code } : {});
+    if (!res.data.length) {
+      return { reply: `No marks have been uploaded by your staff yet${course ? ` for ${course.code}` : ''}. I'll let you know as soon as they do.`, actionsTaken, toolResults, providerUsed: 'studymate-local-agent' };
+    }
+    const lines = res.data.map((m) => `• *${m.title}* (${m.course_code || 'General'}): *${m.marks_obtained}/${m.max_marks}*${m.feedback ? ` — _${m.feedback}_` : ''}`);
+    return { reply: `Your marks from staff:\n${lines.join('\n')}`, actionsTaken, toolResults, providerUsed: 'studymate-local-agent' };
+  }
+
   // 1. Mark attendance
   if (/\b(attend(ed)?|went to|present|miss(ed)?|bunk(ed)?|skip(ped)?|absent)\b/i.test(lower) && !lower.includes('how') && !lower.includes('status') && !lower.includes('can i')) {
     const course = extractCourseHint(text);
@@ -215,6 +300,14 @@ export function runBuiltInSmartAgent(message, context) {
 
     const res = track('mark_attendance', { course_query: course.code, attended, count });
     const d = res.data;
+    if (res.alreadyLogged) {
+      return {
+        reply: `You've already logged *${d.code}* for today — it's on your dashboard (*${d.percentage}%*, ${d.attended}/${d.total}). No double counting!`,
+        actionsTaken,
+        toolResults,
+        providerUsed: 'studymate-local-agent',
+      };
+    }
     const advice =
       d.status === 'low'
         ? `Heads up: you need ${d.classesNeeded} consecutive class(es) to get back to 75%.`
@@ -489,9 +582,12 @@ export function runBuiltInSmartAgent(message, context) {
     ? d.lowAttendance.map((c) => `${c.code} (${c.percentage}%)`).join(', ')
     : 'All courses >= 75%!';
   const nextTask = d.pendingAssignments[0];
+  const materialTxt = d.materialAlerts?.length
+    ? `\n• *Study material missing:* ${d.materialAlerts.map((a) => `${a.course_code} (exam in ${a.daysLeft}d)`).join(', ')} — send me the notes!`
+    : '';
 
   return {
-    reply: `Hey ${d.profile?.name?.split(' ')[0] || 'there'}! Here's your live StudyMate snapshot for *${d.todayDay}*:\n• *Classes today:* ${d.todayClasses.length ? d.todayClasses.map((c) => `${c.start_time} ${c.code}`).join(', ') : 'None'}\n• *Open deadlines:* ${d.pendingAssignments.length}${nextTask ? ` (Next: _${nextTask.title}_ on ${nextTask.due_date})` : ''}\n• *Attendance check:* ${lowTxt}\n\nTry telling me:\n• _"Attended OS class today"_\n• _"Add DBMS quiz on Friday high priority"_\n• _"Save note for DSA: BFS uses a queue"_\n• _"What's my study plan for 4 hours?"_`,
+    reply: `Hey ${d.profile?.name?.split(' ')[0] || 'there'}! Here's your live StudyMate snapshot for *${d.todayDay}*:\n• *Classes today:* ${d.todayClasses.length ? d.todayClasses.map((c) => `${c.start_time} ${c.code}`).join(', ') : 'None'}\n• *Open deadlines:* ${d.pendingAssignments.length}${nextTask ? ` (Next: _${nextTask.title}_ on ${nextTask.due_date})` : ''}\n• *Attendance check:* ${lowTxt}${materialTxt}\n\nTry telling me:\n• _"Attended OS class today"_\n• _"Add DBMS quiz on Friday high priority"_\n• _"Save note for DSA: BFS uses a queue"_\n• _"What's my study plan for 4 hours?"_\n• _"Make a question bank for DSA modules 1-5"_`,
     actionsTaken,
     toolResults,
     providerUsed: 'studymate-local-agent',

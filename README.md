@@ -13,6 +13,12 @@ StudyMate.ai is a full-stack college productivity web application powered by **o
 6. **StudyMate AI Command Center** — In-app chat & top quick-AI bar with real-time database action badges.
 7. **WhatsApp AI Hub & Live Simulator** — Meta AI-style WhatsApp phone simulator synced directly to the live SQLite database, plus Meta Cloud API & Twilio webhook endpoints and live webhook payload logs.
 
+### Staff Portal & Study-Prep Features
+8. **Staff Portal** (PIN-protected, default PIN `staff123`, set `STAFF_PIN` in `.env`) — staff can **upload the timetable** (CSV file or paste), **post assignments**, and **enter marks per student** from the class roster. Published marks appear on that student's dashboard and are pushed to them on WhatsApp.
+9. **Attended-today tracking** — messaging *"I attended DSA class today"* on WhatsApp updates attendance and shows a green **✓ Attended** badge on today's class in the dashboard (repeat messages aren't double counted).
+10. **Exam study-material check** — if an exam is within 7 days and the subject has no notes, the dashboard shows a warning and StudyMate sends a WhatsApp reminder (once per exam per day) asking for the material. Ask *"Am I ready for the exam?"* any time.
+11. **Question banks** — send notes per module (*"DSA Module 1: ..."*), then ask *"Analyze modules 1-5 of DSA and give me a question bank"*. With no API key a built-in generator builds 2/5/10-mark questions per module; with a Gemini/OpenAI key the LLM writes the bank from the same module material.
+
 ## Running Locally
 
 ```bash

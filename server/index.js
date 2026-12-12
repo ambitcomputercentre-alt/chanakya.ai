@@ -3,8 +3,10 @@ import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
-import { db, seedInitialData, getAllSettingsMasked, setSetting } from './db.js';
-import { computeAttendanceStats, getTodayDayName } from './tools.js';
+import { db, seedInitialData, getAllSettingsMasked, setSetting, localISODate } from './db.js';
+import { computeAttendanceStats, getTodayDayName, getMaterialAlerts, getAttendanceToday, getMarksForStudent } from './tools.js';
+import { staffRouter } from './staff.js';
+import { runExamMaterialReminders, startReminderScheduler } from './reminders.js';
 import { runStudyMateAI } from './ai-agent.js';
 import {
   verifyMetaWebhook,
@@ -80,8 +82,21 @@ app.get('/api/workspace', (_req, res) => {
     webMessages,
     whatsappMessages,
     whatsappLogs,
+    attendanceToday: getAttendanceToday(),
+    marks: getMarksForStudent(1),
+    materialAlerts: getMaterialAlerts(7),
     settings: getAllSettingsMasked(),
   });
+});
+
+// --- Staff portal (PIN protected) & proactive reminders ---
+app.use('/api/staff', staffRouter);
+app.post('/api/reminders/run', async (_req, res) => {
+  try {
+    res.json({ ok: true, sent: await runExamMaterialReminders(7) });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
 });
 
 // --- Profile ---
@@ -135,6 +150,8 @@ app.post('/api/courses/:id/attendance', (req, res) => {
   const newAttended = course.attended_classes + (attended ? 1 : 0);
   const newTotal = course.total_classes + 1;
   db.prepare('UPDATE courses SET attended_classes = ?, total_classes = ? WHERE id = ?').run(newAttended, newTotal, id);
+  db.prepare('INSERT INTO attendance_log (course_id, log_date, attended, source) VALUES (?, ?, ?, ?)')
+    .run(id, localISODate(), attended ? 1 : 0, 'web');
   res.json({ ok: true, attended_classes: newAttended, total_classes: newTotal });
 });
 
@@ -221,13 +238,13 @@ app.delete('/api/events/:id', (req, res) => {
 
 // --- Notes ---
 app.post('/api/notes', (req, res) => {
-  const { course_id, title, content, tags } = req.body || {};
+  const { course_id, title, content, tags, module } = req.body || {};
   if (!title || !content) return res.status(400).json({ error: 'title and content are required' });
   const summary = content.length > 140 ? `${content.slice(0, 137)}...` : content;
   const info = db.prepare(`
-    INSERT INTO notes (course_id, title, content, tags, ai_summary, created_via)
-    VALUES (?, ?, ?, ?, ?, 'web')
-  `).run(course_id || null, title, content, tags || '', summary);
+    INSERT INTO notes (course_id, title, content, tags, ai_summary, created_via, module)
+    VALUES (?, ?, ?, ?, ?, 'web', ?)
+  `).run(course_id || null, title, content, tags || '', summary, Number(module) > 0 ? Number(module) : null);
   res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
 });
 
@@ -296,5 +313,6 @@ if (fs.existsSync(distDir)) {
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   app.listen(PORT, () => {
     console.log(`StudyMate.ai API & WhatsApp Webhook server running on http://localhost:${PORT}`);
+    startReminderScheduler();
   });
 }

@@ -11,6 +11,7 @@ import {
   Send,
   Menu,
   X,
+  UserCog,
 } from 'lucide-react';
 import { api } from './api';
 import DashboardView from './components/DashboardView';
@@ -21,6 +22,7 @@ import NotesView from './components/NotesView';
 import AIChatView from './components/AIChatView';
 import WhatsAppHubView from './components/WhatsAppHubView';
 import SettingsModal from './components/SettingsModal';
+import StaffPortalView from './components/StaffPortalView';
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -30,6 +32,7 @@ const NAV_ITEMS = [
   { id: 'notes', label: 'Notes Vault', icon: FileText },
   { id: 'ai', label: 'StudyMate AI', icon: Sparkles },
   { id: 'whatsapp', label: 'WhatsApp AI', icon: MessageCircle, badge: 'Live' },
+  { id: 'staff', label: 'Staff Portal', icon: UserCog, badge: 'Staff' },
 ];
 
 export default function App() {
@@ -232,6 +235,7 @@ export default function App() {
           {activeTab === 'timetable' && <TimetableEventsView workspace={workspace} onRefresh={loadWorkspace} />}
           {activeTab === 'notes' && <NotesView workspace={workspace} onRefresh={loadWorkspace} />}
           {activeTab === 'ai' && <AIChatView workspace={workspace} onRefresh={loadWorkspace} />}
+          {activeTab === 'staff' && <StaffPortalView onRefresh={loadWorkspace} />}
           {activeTab === 'whatsapp' && (
             <WhatsAppHubView
               workspace={workspace}

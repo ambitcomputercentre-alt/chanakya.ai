@@ -109,17 +109,85 @@ db.exec(`
     key TEXT PRIMARY KEY,
     value TEXT NOT NULL
   );
+
+  -- Class roster used by the staff portal (student id 1 is the logged-in demo student)
+  CREATE TABLE IF NOT EXISTS students (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    roll_no TEXT NOT NULL UNIQUE,
+    name TEXT NOT NULL,
+    whatsapp_number TEXT NOT NULL DEFAULT ''
+  );
+
+  -- One row per class the student reported attending / missing (powers "attended today" on the dashboard)
+  CREATE TABLE IF NOT EXISTS attendance_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    course_id INTEGER NOT NULL REFERENCES courses(id) ON DELETE CASCADE,
+    log_date TEXT NOT NULL,
+    attended INTEGER NOT NULL,
+    source TEXT NOT NULL DEFAULT 'web',
+    created_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
+
+  -- Marks uploaded by staff, shown on the student's dashboard
+  CREATE TABLE IF NOT EXISTS marks (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    assignment_id INTEGER NOT NULL REFERENCES assignments(id) ON DELETE CASCADE,
+    student_id INTEGER NOT NULL REFERENCES students(id) ON DELETE CASCADE,
+    marks_obtained REAL NOT NULL,
+    max_marks REAL NOT NULL,
+    feedback TEXT NOT NULL DEFAULT '',
+    graded_at TEXT NOT NULL DEFAULT (datetime('now')),
+    UNIQUE (assignment_id, student_id)
+  );
+
+  -- Remembers which proactive reminders were already sent (one per key per day)
+  CREATE TABLE IF NOT EXISTS reminders_sent (
+    reminder_key TEXT PRIMARY KEY,
+    sent_at TEXT NOT NULL DEFAULT (datetime('now'))
+  );
 `);
+
+function addColumnIfMissing(table, column, ddl) {
+  const cols = db.prepare(`PRAGMA table_info(${table})`).all();
+  if (!cols.some((c) => c.name === column)) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${ddl}`);
+}
+// Safe migrations so existing studymate.db files keep working
+addColumnIfMissing('assignments', 'max_marks', 'REAL NOT NULL DEFAULT 10');
+addColumnIfMissing('notes', 'module', 'INTEGER DEFAULT NULL');
+
+export function localISODate(d = new Date()) {
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
 
 function formatOffsetDate(daysOffset) {
   const d = new Date();
   d.setDate(d.getDate() + daysOffset);
-  return d.toISOString().slice(0, 10);
+  return localISODate(d);
+}
+
+export function ensureRoster() {
+  const count = db.prepare('SELECT COUNT(*) AS n FROM students').get().n;
+  if (count > 0) return;
+  // Class roster (student id 1 = Aarav, the demo student who owns the dashboard)
+  const insertStudent = db.prepare('INSERT INTO students (roll_no, name, whatsapp_number) VALUES (?, ?, ?)');
+  insertStudent.run('CS21B001', 'Aarav Sharma', '+91 98765 43210');
+  insertStudent.run('CS21B002', 'Diya Menon', '+91 98111 00002');
+  insertStudent.run('CS21B003', 'Rohan Iyer', '+91 98111 00003');
+  insertStudent.run('CS21B004', 'Sneha Kulkarni', '+91 98111 00004');
+  insertStudent.run('CS21B005', 'Karan Verma', '+91 98111 00005');
+  insertStudent.run('CS21B006', 'Fatima Sheikh', '+91 98111 00006');
 }
 
 export function seedInitialData(force = false) {
   if (force) {
     db.exec(`
+      DELETE FROM marks;
+      DELETE FROM attendance_log;
+      DELETE FROM reminders_sent;
+      DELETE FROM students;
       DELETE FROM chat_messages;
       DELETE FROM whatsapp_logs;
       DELETE FROM notes;
@@ -178,7 +246,14 @@ export function seedInitialData(force = false) {
   insertAssign.run(cs302, 'Normalization & B+ Tree Indexing Lab', 'lab', formatOffsetDate(2), 'high', 'pending', 'Submit ER diagram + SQL script on portal.', 'whatsapp');
   insertAssign.run(cs303, 'Dynamic Programming Problem Set #4', 'assignment', formatOffsetDate(4), 'medium', 'pending', 'Focus on knapsack variants and LCS.', 'web');
   insertAssign.run(cs304, 'Mid-Semester Exam: TCP/IP & Routing', 'exam', formatOffsetDate(6), 'high', 'pending', 'Chapters 1 to 4 + subnetting numericals.', 'web');
-  insertAssign.run(ma301, 'Hypothesis Testing Case Study', 'project', formatOffsetDate(-1), 'low', 'completed', 'Submitted PDF with R plots.', 'web');
+  const gradedId = insertAssign.run(ma301, 'Hypothesis Testing Case Study', 'project', formatOffsetDate(-1), 'low', 'completed', 'Submitted PDF with R plots.', 'web').lastInsertRowid;
+
+  ensureRoster();
+
+  // A graded item so the student dashboard shows a mark out of the box
+  db.prepare('UPDATE assignments SET max_marks = 10 WHERE id = ?').run(gradedId);
+  db.prepare('INSERT INTO marks (assignment_id, student_id, marks_obtained, max_marks, feedback) VALUES (?, 1, 9, 10, ?)')
+    .run(gradedId, 'Clear hypotheses and good use of plots. Justify the chosen significance level next time.');
 
   const insertSlot = db.prepare(`
     INSERT INTO timetable (course_id, day_of_week, start_time, end_time, room, session_type)
@@ -259,6 +334,7 @@ export function seedInitialData(force = false) {
 }
 
 seedInitialData(false);
+ensureRoster();
 
 export function getSetting(key, fallback = '') {
   const row = db.prepare('SELECT value FROM app_settings WHERE key = ?').get(key);

@@ -8,7 +8,36 @@ async function request(url, options = {}) {
   return data;
 }
 
+// Staff PIN lives only for the browser tab session
+let staffPin = (typeof sessionStorage !== 'undefined' && sessionStorage.getItem('studymate_staff_pin')) || '';
+const staffRequest = (url, options = {}) =>
+  request(url, { ...options, headers: { 'x-staff-pin': staffPin, ...(options.headers || {}) } });
+
 export const api = {
+  staffLogin: async (pin) => {
+    staffPin = pin;
+    try {
+      await staffRequest('/api/staff/login', { method: 'POST', body: '{}' });
+      sessionStorage.setItem('studymate_staff_pin', pin);
+    } catch (err) {
+      staffPin = '';
+      throw err;
+    }
+  },
+  staffLogout: () => {
+    staffPin = '';
+    sessionStorage.removeItem('studymate_staff_pin');
+  },
+  staffHasPin: () => Boolean(staffPin),
+  staffOverview: () => staffRequest('/api/staff/overview'),
+  staffUploadTimetable: (csv, replace) =>
+    staffRequest('/api/staff/timetable/upload', { method: 'POST', body: JSON.stringify({ csv, replace }) }),
+  staffDeleteSlot: (id) => staffRequest(`/api/staff/timetable/${id}`, { method: 'DELETE' }),
+  staffAddAssignment: (payload) =>
+    staffRequest('/api/staff/assignments', { method: 'POST', body: JSON.stringify(payload) }),
+  staffSaveMarks: (payload) => staffRequest('/api/staff/marks', { method: 'POST', body: JSON.stringify(payload) }),
+  runReminders: () => request('/api/reminders/run', { method: 'POST' }),
+
   getWorkspace: () => request('/api/workspace'),
   updateProfile: (payload) => request('/api/profile', { method: 'PUT', body: JSON.stringify(payload) }),
   addCourse: (payload) => request('/api/courses', { method: 'POST', body: JSON.stringify(payload) }),

@@ -1,7 +1,8 @@
-import { db } from './db.js';
+import { db, localISODate } from './db.js';
+import { buildQuestionBank, formatQuestionBank, parseModuleRange, detectModule } from './question-bank.js';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-const FULL_DAY_MAP = {
+export const FULL_DAY_MAP = {
   sun: 'Sun', sunday: 'Sun',
   mon: 'Mon', monday: 'Mon',
   tue: 'Tue', tuesday: 'Tue', tues: 'Tue',
@@ -34,21 +35,21 @@ export function resolveNaturalDate(raw) {
   if (!raw) {
     const d = new Date();
     d.setDate(d.getDate() + 2);
-    return d.toISOString().slice(0, 10);
+    return localISODate(d);
   }
   const s = String(raw).trim().toLowerCase();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
 
   const now = new Date();
-  if (s === 'today') return now.toISOString().slice(0, 10);
+  if (s === 'today') return localISODate(now);
   if (s === 'tomorrow' || s === 'tmrw') {
     now.setDate(now.getDate() + 1);
-    return now.toISOString().slice(0, 10);
+    return localISODate(now);
   }
   const inDaysMatch = s.match(/in\s+(\d+)\s+days?/);
   if (inDaysMatch) {
     now.setDate(now.getDate() + Number(inDaysMatch[1]));
-    return now.toISOString().slice(0, 10);
+    return localISODate(now);
   }
 
   for (const [key, dayShort] of Object.entries(FULL_DAY_MAP)) {
@@ -57,7 +58,7 @@ export function resolveNaturalDate(raw) {
       let diff = (targetIdx - now.getDay() + 7) % 7;
       if (diff === 0 || s.includes('next')) diff += 7;
       now.setDate(now.getDate() + diff);
-      return now.toISOString().slice(0, 10);
+      return localISODate(now);
     }
   }
 
@@ -65,11 +66,11 @@ export function resolveNaturalDate(raw) {
   if (!Number.isNaN(parsed)) {
     const d = new Date(parsed);
     if (d.getFullYear() < 2020) d.setFullYear(now.getFullYear());
-    return d.toISOString().slice(0, 10);
+    return localISODate(d);
   }
 
   now.setDate(now.getDate() + 3);
-  return now.toISOString().slice(0, 10);
+  return localISODate(now);
 }
 
 export function findCourseByQuery(query) {
@@ -127,6 +128,54 @@ export function computeAttendanceStats(attended, total, targetPercent = 75) {
 
   const status = pct >= targetPercent ? (canSkip === 0 ? 'borderline' : 'safe') : 'low';
   return { percentage: pct, canSkip, classesNeeded, status };
+}
+
+/**
+ * Exams due within `days` whose course has no study material (notes) saved.
+ * This is what triggers "you don't have notes for X — send them and I'll arrange a question bank".
+ */
+export function getMaterialAlerts(days = 7) {
+  const today = localISODate();
+  const end = new Date();
+  end.setDate(end.getDate() + days);
+  const exams = db.prepare(`
+    SELECT a.id, a.title, a.due_date, a.course_id, c.code AS course_code, c.name AS course_name
+    FROM assignments a
+    JOIN courses c ON a.course_id = c.id
+    WHERE a.type = 'exam' AND a.status != 'completed' AND a.due_date >= ? AND a.due_date <= ?
+    ORDER BY a.due_date ASC
+  `).all(today, localISODate(end));
+
+  const alerts = [];
+  for (const e of exams) {
+    const noteCount = db.prepare('SELECT COUNT(*) AS n FROM notes WHERE course_id = ?').get(e.course_id).n;
+    if (noteCount === 0) {
+      const daysLeft = Math.round((new Date(e.due_date) - new Date(today)) / 86400000);
+      alerts.push({ ...e, daysLeft });
+    }
+  }
+  return alerts;
+}
+
+export function getAttendanceToday() {
+  return db.prepare(`
+    SELECT l.course_id, l.attended, l.source, l.created_at, c.code AS course_code, c.name AS course_name
+    FROM attendance_log l
+    JOIN courses c ON l.course_id = c.id
+    WHERE l.log_date = ?
+    ORDER BY l.id ASC
+  `).all(localISODate());
+}
+
+export function getMarksForStudent(studentId = 1) {
+  return db.prepare(`
+    SELECT m.*, a.title, a.type, a.course_id, c.code AS course_code, c.name AS course_name, c.color AS course_color
+    FROM marks m
+    JOIN assignments a ON m.assignment_id = a.id
+    LEFT JOIN courses c ON a.course_id = c.id
+    WHERE m.student_id = ?
+    ORDER BY m.graded_at DESC, m.id DESC
+  `).all(studentId);
 }
 
 export const TOOL_DECLARATIONS = [
@@ -276,6 +325,7 @@ export const TOOL_DECLARATIONS = [
         content: { type: 'string' },
         course_query: { type: 'string' },
         tags: { type: 'string' },
+        module: { type: 'number', description: 'Syllabus module/unit number this material belongs to (1-5)' },
       },
       required: ['title', 'content'],
     },
@@ -295,6 +345,36 @@ export const TOOL_DECLARATIONS = [
     name: 'calculate_gpa',
     description: 'Calculate current estimated GPA/CGPA across enrolled courses.',
     parameters: { type: 'object', properties: {}, required: [] },
+  },
+  {
+    name: 'check_exam_readiness',
+    description: 'Check upcoming exams (default next 7 days) and report which subjects have NO saved study material. If any are missing, tell the student plainly and ask them to send the notes/material.',
+    parameters: {
+      type: 'object',
+      properties: { days: { type: 'number', description: 'Look-ahead window in days (default 7)' } },
+      required: [],
+    },
+  },
+  {
+    name: 'generate_question_bank',
+    description: 'Analyse the student\'s saved study material for a course, module by module, and produce an exam question bank. Returns the raw module material in data.modules[].raw and a draft in data.bank; write the final bank grouped by module with 2/5/10 mark questions. If no material exists, ask the student to send it.',
+    parameters: {
+      type: 'object',
+      properties: {
+        course_query: { type: 'string', description: 'Course name, code or abbreviation like DSA' },
+        modules: { type: 'string', description: 'Module range such as "1-5", "2,3" or "all"' },
+      },
+      required: ['course_query'],
+    },
+  },
+  {
+    name: 'list_marks',
+    description: 'List marks the staff has uploaded for the student, optionally for one course.',
+    parameters: {
+      type: 'object',
+      properties: { course_query: { type: 'string', description: 'Optional course filter' } },
+      required: [],
+    },
   },
 ];
 
@@ -332,7 +412,7 @@ export function executeTool(name, args = {}, context = { channel: 'web' }) {
       return {
         ok: true,
         summary: `Overview fetched (${todayClasses.length} classes today, ${pendingAssignments.length} pending tasks)`,
-        data: { profile, todayDay, todayClasses, pendingAssignments, lowAttendance, courses, events },
+        data: { profile, todayDay, todayClasses, pendingAssignments, lowAttendance, courses, events, materialAlerts: getMaterialAlerts(7) },
       };
     }
 
@@ -367,18 +447,39 @@ export function executeTool(name, args = {}, context = { channel: 'web' }) {
     case 'mark_attendance': {
       const course = findCourseByQuery(args.course_query);
       if (!course) {
-        return { ok: false, error: `Could not find a course matching "${args.course_query}".` };
+        return { ok: false, error: `Could not find a course matching \"${args.course_query}\".` };
       }
       const count = Math.max(1, Number(args.count) || 1);
-      const attendedInc = args.attended ? count : 0;
-      const newAttended = course.attended_classes + attendedInc;
-      const newTotal = course.total_classes + count;
+      const attended = Boolean(args.attended);
+      const today = localISODate();
 
+      // Guard against double-counting: a student texting "attended DSA" twice for a one-slot day
+      if (count === 1) {
+        const slotsToday = db.prepare('SELECT COUNT(*) AS n FROM timetable WHERE course_id = ? AND day_of_week = ?')
+          .get(course.id, getTodayDayName(0)).n;
+        const loggedToday = db.prepare('SELECT COUNT(*) AS n FROM attendance_log WHERE course_id = ? AND log_date = ?')
+          .get(course.id, today).n;
+        if (loggedToday >= Math.max(1, slotsToday)) {
+          const stats = computeAttendanceStats(course.attended_classes, course.total_classes, targetPct);
+          return {
+            ok: true,
+            alreadyLogged: true,
+            summary: `${course.code} attendance for today was already recorded`,
+            data: { course: course.name, code: course.code, attended: course.attended_classes, total: course.total_classes, alreadyLogged: true, ...stats },
+          };
+        }
+      }
+
+      const newAttended = course.attended_classes + (attended ? count : 0);
+      const newTotal = course.total_classes + count;
       db.prepare('UPDATE courses SET attended_classes = ?, total_classes = ? WHERE id = ?')
         .run(newAttended, newTotal, course.id);
 
+      const logStmt = db.prepare('INSERT INTO attendance_log (course_id, log_date, attended, source) VALUES (?, ?, ?, ?)');
+      for (let i = 0; i < count; i++) logStmt.run(course.id, today, attended ? 1 : 0, source);
+
       const stats = computeAttendanceStats(newAttended, newTotal, targetPct);
-      const verb = args.attended ? 'Attended' : 'Missed';
+      const verb = attended ? 'Attended' : 'Missed';
       return {
         ok: true,
         summary: `${verb} ${count} ${course.code} class(es) -> ${stats.percentage}% (${newAttended}/${newTotal})`,
@@ -568,15 +669,16 @@ export function executeTool(name, args = {}, context = { channel: 'web' }) {
     case 'create_note': {
       const course = args.course_query ? findCourseByQuery(args.course_query) : null;
       const summary = args.content.length > 140 ? `${args.content.slice(0, 137)}...` : args.content;
+      const moduleNo = Number(args.module) > 0 ? Number(args.module) : null;
       const info = db.prepare(`
-        INSERT INTO notes (course_id, title, content, tags, ai_summary, created_via)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(course?.id ?? null, args.title, args.content, args.tags || '', summary, source);
+        INSERT INTO notes (course_id, title, content, tags, ai_summary, created_via, module)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(course?.id ?? null, args.title, args.content, args.tags || '', summary, source, moduleNo);
       return {
         ok: true,
         summary: `Saved note "${args.title}"`,
         actionBadge: `Saved note: ${args.title}`,
-        data: { id: Number(info.lastInsertRowid), title: args.title, course: course?.code || 'General' },
+        data: { id: Number(info.lastInsertRowid), title: args.title, course: course?.code || 'General', module: moduleNo },
       };
     }
 
@@ -637,6 +739,62 @@ export function executeTool(name, args = {}, context = { channel: 'web' }) {
         summary: `Calculated GPA: ${gpa} / 10.0 across ${totalCredits} credits`,
         data: { gpa, totalCredits, courses: courses.map((c) => ({ code: c.code, name: c.name, credits: c.credits, grade_points: c.grade_points })) },
       };
+    }
+
+    case 'check_exam_readiness': {
+      const days = Math.max(1, Number(args.days) || 7);
+      const alerts = getMaterialAlerts(days);
+      const upcoming = db.prepare(`
+        SELECT a.title, a.due_date, c.code AS course_code, c.name AS course_name
+        FROM assignments a LEFT JOIN courses c ON a.course_id = c.id
+        WHERE a.type = 'exam' AND a.status != 'completed' AND a.due_date >= ? AND a.due_date <= date(?, '+' || ? || ' day')
+        ORDER BY a.due_date ASC
+      `).all(localISODate(), localISODate(), days);
+      return {
+        ok: true,
+        summary: alerts.length ? `${alerts.length} upcoming exam(s) have no study material` : 'All upcoming exams have study material',
+        data: { days, upcomingExams: upcoming, missingMaterial: alerts },
+      };
+    }
+
+    case 'generate_question_bank': {
+      const course = findCourseByQuery(args.course_query);
+      if (!course) return { ok: false, error: `Could not find a course matching \"${args.course_query}\".` };
+      const notes = db.prepare('SELECT * FROM notes WHERE course_id = ? ORDER BY id ASC').all(course.id);
+      if (!notes.length) {
+        return {
+          ok: false,
+          noMaterial: true,
+          error: `No study material saved for ${course.code} ${course.name}. Ask the student to send the notes (e.g. \"DSA Module 1: ...\").`,
+          data: { course: `${course.code} ${course.name}` },
+        };
+      }
+      const available = [...new Set(notes.map(detectModule).filter(Boolean))].sort((a, b) => a - b);
+      const wanted = parseModuleRange(args.modules, available);
+      const bank = buildQuestionBank(course, notes, wanted);
+      if (!bank.modules.length) {
+        return {
+          ok: false,
+          noMaterial: true,
+          error: `No material found for the requested module(s) of ${course.code}. Modules with notes: ${available.join(', ') || 'none numbered'}.`,
+          data: { course: `${course.code} ${course.name}`, availableModules: available },
+        };
+      }
+      return {
+        ok: true,
+        summary: `Built question bank for ${course.code} (${bank.modules.length} module(s))`,
+        actionBadge: `Question bank: ${course.code} (${bank.modules.length} modules)`,
+        data: { ...bank, formatted: formatQuestionBank(bank, { whatsapp: context.channel === 'whatsapp' }) },
+      };
+    }
+
+    case 'list_marks': {
+      let marks = getMarksForStudent(1);
+      if (args.course_query) {
+        const course = findCourseByQuery(args.course_query);
+        if (course) marks = marks.filter((m) => m.course_id === course.id);
+      }
+      return { ok: true, summary: `Found ${marks.length} graded item(s)`, data: marks };
     }
 
     default:

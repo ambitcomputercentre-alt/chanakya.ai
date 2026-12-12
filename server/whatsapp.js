@@ -1,14 +1,14 @@
 import { db, getSetting } from './db.js';
 import { runStudyMateAI } from './ai-agent.js';
 
-function logWhatsAppEvent(direction, phone, message, status, payload) {
+export function logWhatsAppEvent(direction, phone, message, status, payload) {
   db.prepare(`
     INSERT INTO whatsapp_logs (direction, phone, message, status, payload_json)
     VALUES (?, ?, ?, ?, ?)
   `).run(direction, phone, message, status, JSON.stringify(payload || {}));
 }
 
-async function sendMetaWhatsAppReply(toPhone, text) {
+export async function sendMetaWhatsAppReply(toPhone, text) {
   const accessToken = getSetting('WHATSAPP_ACCESS_TOKEN', '');
   const phoneNumberId = getSetting('WHATSAPP_PHONE_NUMBER_ID', '');
 

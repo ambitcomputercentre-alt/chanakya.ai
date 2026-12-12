@@ -31,8 +31,9 @@ export default function NotesView({ workspace, onRefresh }) {
     await api.addNote({
       ...form,
       course_id: form.course_id ? Number(form.course_id) : null,
+      module: form.module ? Number(form.module) : null,
     });
-    setForm({ title: '', course_id: '', content: '', tags: '' });
+    setForm({ title: '', course_id: '', content: '', tags: '', module: '' });
     setShowAdd(false);
     onRefresh();
   }
@@ -85,6 +86,16 @@ export default function NotesView({ workspace, onRefresh }) {
             className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
             required
           />
+          <select
+            value={form.module || ''}
+            onChange={(e) => setForm({ ...form, module: e.target.value })}
+            className="w-full rounded-xl border border-slate-200 px-3 py-2 text-sm outline-none focus:border-indigo-500"
+          >
+            <option value="">Module / Unit (optional — needed for question banks)</option>
+            {[1, 2, 3, 4, 5].map((m) => (
+              <option key={m} value={m}>Module {m}</option>
+            ))}
+          </select>
           <input
             placeholder="Tags (comma-separated, e.g. os,midsem,paging)"
             value={form.tags}
@@ -141,6 +152,11 @@ export default function NotesView({ workspace, onRefresh }) {
                       style={{ backgroundColor: n.course_color || '#4f46e5' }}
                     >
                       {n.course_code}
+                    </span>
+                  )}
+                  {n.module && (
+                    <span className="rounded-full bg-violet-50 px-2 py-0.5 text-[10px] font-semibold text-violet-700">
+                      Module {n.module}
                     </span>
                   )}
                   {n.created_via === 'whatsapp' && (

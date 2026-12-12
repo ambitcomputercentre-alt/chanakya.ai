@@ -9,10 +9,15 @@ import {
   AlertTriangle,
   ArrowRight,
   GraduationCap,
+  Award,
+  FileWarning,
 } from 'lucide-react';
 
 export default function DashboardView({ workspace, onNavigate, onQuickAI }) {
   const { profile, todayDay, courses, assignments, timetable, events, whatsappMessages } = workspace;
+  const attendanceToday = workspace.attendanceToday || [];
+  const marks = workspace.marks || [];
+  const materialAlerts = workspace.materialAlerts || [];
 
   const todayClasses = timetable.filter((t) => t.day_of_week === todayDay);
   const openTasks = assignments.filter((a) => a.status !== 'completed');
@@ -63,6 +68,34 @@ export default function DashboardView({ workspace, onNavigate, onQuickAI }) {
           </div>
         </div>
       </div>
+
+      {/* Exam without study material */}
+      {materialAlerts.length > 0 && (
+        <div className="rounded-2xl border border-amber-300 bg-amber-50 p-5 shadow-xs">
+          <h2 className="flex items-center gap-2 text-base font-bold text-amber-950">
+            <FileWarning className="h-5 w-5 text-amber-600" />
+            You have exams coming up without study material
+          </h2>
+          <ul className="mt-2 space-y-1 text-sm text-amber-900">
+            {materialAlerts.map((a) => (
+              <li key={a.id}>
+                <span className="font-semibold">{a.course_code} — {a.course_name}</span>: {a.title}{' '}
+                {a.daysLeft === 0 ? 'is today' : a.daysLeft === 1 ? 'is tomorrow' : `is in ${a.daysLeft} days`} ({a.due_date})
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2 text-xs text-amber-800">
+            Send your notes to StudyMate on WhatsApp (e.g. &quot;{materialAlerts[0].course_code} Module 1: ...&quot;) or add them in the Notes Vault,
+            then ask for a question bank.
+          </p>
+          <button
+            onClick={() => onNavigate('notes')}
+            className="mt-3 rounded-xl bg-amber-600 px-4 py-2 text-xs font-semibold text-white transition hover:bg-amber-700"
+          >
+            Add study material
+          </button>
+        </div>
+      )}
 
       {/* KPI Cards */}
       <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
@@ -173,9 +206,26 @@ export default function DashboardView({ workspace, onNavigate, onQuickAI }) {
                         </p>
                       </div>
                     </div>
-                    <span className="rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-2xs">
-                      {slot.start_time} – {slot.end_time}
-                    </span>
+                    <div className="flex items-center gap-2">
+                      {(() => {
+                        const logs = attendanceToday.filter((a) => a.course_id === slot.course_id);
+                        if (!logs.length) return null;
+                        const attended = logs.some((l) => l.attended === 1);
+                        return (
+                          <span
+                            className={`rounded-full px-2.5 py-1 text-[11px] font-bold ${
+                              attended ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800'
+                            }`}
+                          >
+                            {attended ? '✓ Attended' : '✗ Missed'}
+                            {logs[0].source === 'whatsapp' ? ' via WhatsApp' : ''}
+                          </span>
+                        );
+                      })()}
+                      <span className="rounded-lg bg-white px-2.5 py-1 text-xs font-semibold text-slate-700 shadow-2xs">
+                        {slot.start_time} – {slot.end_time}
+                      </span>
+                    </div>
                   </div>
                 ))}
               </div>
@@ -235,11 +285,35 @@ export default function DashboardView({ workspace, onNavigate, onQuickAI }) {
         <div className="space-y-6">
           <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
             <h2 className="mb-3 flex items-center gap-2 text-base font-bold text-slate-900">
+              <Award className="h-4 w-4 text-emerald-600" />
+              Marks from Staff
+            </h2>
+            {marks.length === 0 ? (
+              <p className="text-xs text-slate-500">No marks uploaded yet. They appear here as soon as your staff posts them.</p>
+            ) : (
+              <div className="space-y-2.5">
+                {marks.slice(0, 4).map((m) => (
+                  <div key={m.id} className="flex items-center justify-between gap-3 rounded-xl bg-slate-50 p-3">
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-semibold text-slate-900">{m.title}</p>
+                      <p className="text-[11px] text-slate-500">{m.course_code || 'General'}{m.feedback ? ` • ${m.feedback}` : ''}</p>
+                    </div>
+                    <span className="shrink-0 rounded-lg bg-emerald-600 px-2.5 py-1 text-sm font-extrabold text-white">
+                      {m.marks_obtained}/{m.max_marks}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="rounded-2xl border border-slate-200 bg-white p-5 shadow-xs">
+            <h2 className="mb-3 flex items-center gap-2 text-base font-bold text-slate-900">
               <GraduationCap className="h-4 w-4 text-indigo-600" />
               Attendance Radar
             </h2>
             <div className="space-y-3">
-              {courses.map((c) => (
+              {[...courses].sort((a, b) => a.percentage - b.percentage).map((c) => (
                 <div key={c.id}>
                   <div className="mb-1 flex items-center justify-between text-xs">
                     <span className="font-semibold text-slate-700">{c.code}</span>
