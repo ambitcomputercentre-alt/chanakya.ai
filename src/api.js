@@ -1,8 +1,19 @@
+export const session = {
+  get token() { try { return localStorage.getItem('studymate_token') || ''; } catch { return ''; } },
+  set(t) { try { localStorage.setItem('studymate_token', t); } catch { /* ignore */ } },
+  clear() { try { localStorage.removeItem('studymate_token'); } catch { /* ignore */ } },
+};
+
 async function request(url, options = {}) {
+  const auth = session.token ? { Authorization: `Bearer ${session.token}` } : {};
   const res = await fetch(url, {
-    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
     ...options,
+    headers: { 'Content-Type': 'application/json', ...auth, ...(options.headers || {}) },
   });
+  if (res.status === 401 && session.token && !url.startsWith('/api/auth/') && !url.startsWith('/api/staff/')) {
+    session.clear();
+    window.dispatchEvent(new Event('studymate:logout'));
+  }
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `Request failed (${res.status})`);
   return data;
@@ -14,6 +25,11 @@ const staffRequest = (url, options = {}) =>
   request(url, { ...options, headers: { 'x-staff-pin': staffPin, ...(options.headers || {}) } });
 
 export const api = {
+  signup: (payload) => request('/api/auth/signup', { method: 'POST', body: JSON.stringify(payload) }),
+  login: (payload) => request('/api/auth/login', { method: 'POST', body: JSON.stringify(payload) }),
+  me: () => request('/api/auth/me'),
+  logout: () => request('/api/auth/logout', { method: 'POST', body: '{}' }).catch(() => {}),
+
   staffLogin: async (pin) => {
     staffPin = pin;
     try {

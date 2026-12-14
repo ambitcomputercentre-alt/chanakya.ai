@@ -2,13 +2,15 @@ import crypto from 'node:crypto';
 import express from 'express';
 import { db, getSetting } from './db.js';
 import { FULL_DAY_MAP } from './tools.js';
+import { getUserFromReq } from './auth.js';
 import { notifyMarksPosted } from './reminders.js';
 
 export const staffRouter = express.Router();
 
 // --- Simple role gate: staff must send the staff PIN. Students never see these endpoints in the UI. ---
-function requireStaff(req, res, next) {
-  const expected = Buffer.from(String(getSetting('STAFF_PIN', 'staff123')));
+async function requireStaff(req, res, next) {
+  if ((await getUserFromReq(req))?.role === 'staff') return next();
+  const expected = Buffer.from(String(await getSetting('STAFF_PIN', 'staff123')));
   const given = Buffer.from(String(req.get('x-staff-pin') || ''));
   if (given.length !== expected.length || !crypto.timingSafeEqual(given, expected)) {
     return res.status(401).json({ error: 'Staff PIN required' });
@@ -55,17 +57,17 @@ function normTime(raw) {
 const TYPE_MAP = { lecture: 'Lecture', lab: 'Lab', tutorial: 'Tutorial', practical: 'Lab' };
 
 // ---------- Overview for the staff dashboard ----------
-staffRouter.get('/overview', (_req, res) => {
-  const students = db.prepare('SELECT * FROM students ORDER BY roll_no ASC').all();
-  const courses = db.prepare('SELECT id, code, name FROM courses ORDER BY code ASC').all();
-  const assignments = db.prepare(`
+staffRouter.get('/overview', async (_req, res) => {
+  const students = await db.prepare('SELECT * FROM students ORDER BY roll_no ASC').all();
+  const courses = await db.prepare('SELECT id, code, name FROM courses ORDER BY code ASC').all();
+  const assignments = await db.prepare(`
     SELECT a.id, a.title, a.type, a.due_date, a.max_marks, a.course_id, c.code AS course_code,
            (SELECT COUNT(*) FROM marks m WHERE m.assignment_id = a.id) AS graded_count
     FROM assignments a LEFT JOIN courses c ON a.course_id = c.id
     ORDER BY a.due_date DESC, a.id DESC
   `).all();
-  const marks = db.prepare('SELECT * FROM marks').all();
-  const timetable = db.prepare(`
+  const marks = await db.prepare('SELECT * FROM marks').all();
+  const timetable = await db.prepare(`
     SELECT t.*, c.code AS course_code, c.name AS course_name FROM timetable t JOIN courses c ON t.course_id = c.id
     ORDER BY t.day_of_week, t.start_time
   `).all();
@@ -74,7 +76,7 @@ staffRouter.get('/overview', (_req, res) => {
 
 // ---------- Timetable upload (CSV / pasted table) ----------
 // Columns: course_code, day, start_time, end_time, room, session_type  (course_name optional 7th col creates new courses)
-staffRouter.post('/timetable/upload', (req, res) => {
+staffRouter.post('/timetable/upload', async (req, res) => {
   const { csv, replace } = req.body || {};
   if (!csv || !String(csv).trim()) return res.status(400).json({ error: 'csv text is required' });
 
@@ -105,40 +107,40 @@ staffRouter.post('/timetable/upload', (req, res) => {
 
   if (!valid.length) return res.status(400).json({ error: 'No valid rows found', errors });
 
-  db.exec('BEGIN');
+  await db.exec('BEGIN');
   try {
-    if (replace) db.exec('DELETE FROM timetable');
+    if (replace) await db.exec('DELETE FROM timetable');
     let created = 0;
     for (const v of valid) {
-      let course = findCourse.get(v.code);
+      let course = await findCourse.get(v.code);
       if (!course) {
         if (!v.courseName) { errors.push({ line: null, error: `Unknown course ${v.code} (add a 7th column with its name to create it)` }); continue; }
-        const info = db.prepare("INSERT INTO courses (code, name, color) VALUES (?, ?, '#8b5cf6')").run(v.code, v.courseName);
+        const info = await db.prepare("INSERT INTO courses (code, name, color) VALUES (?, ?, '#8b5cf6')").run(v.code, v.courseName);
         course = { id: Number(info.lastInsertRowid) };
       }
-      insertSlot.run(course.id, v.day, v.start, v.end, v.room, v.type);
+      await insertSlot.run(course.id, v.day, v.start, v.end, v.room, v.type);
       created++;
     }
-    db.exec('COMMIT');
+    await db.exec('COMMIT');
     res.json({ ok: true, imported: created, skipped: errors.length, errors, replaced: Boolean(replace) });
   } catch (err) {
-    db.exec('ROLLBACK');
+    await db.exec('ROLLBACK');
     res.status(500).json({ error: err.message });
   }
 });
 
-staffRouter.delete('/timetable/:id', (req, res) => {
-  db.prepare('DELETE FROM timetable WHERE id = ?').run(Number(req.params.id));
+staffRouter.delete('/timetable/:id', async (req, res) => {
+  await db.prepare('DELETE FROM timetable WHERE id = ?').run(Number(req.params.id));
   res.json({ ok: true });
 });
 
 // ---------- Staff posts an assignment/exam for the class ----------
-staffRouter.post('/assignments', (req, res) => {
+staffRouter.post('/assignments', async (req, res) => {
   const { course_id, title, type, due_date, max_marks, notes } = req.body || {};
   if (!title || !due_date) return res.status(400).json({ error: 'title and due_date are required' });
   const max = Number(max_marks ?? 10);
   if (!(max > 0)) return res.status(400).json({ error: 'max_marks must be greater than 0' });
-  const info = db.prepare(`
+  const info = await db.prepare(`
     INSERT INTO assignments (course_id, title, type, due_date, priority, status, notes, created_via, max_marks)
     VALUES (?, ?, ?, ?, 'medium', 'pending', ?, 'staff', ?)
   `).run(course_id || null, title, type || 'assignment', due_date, notes || '', max);
@@ -148,7 +150,7 @@ staffRouter.post('/assignments', (req, res) => {
 // ---------- Marks upload ----------
 staffRouter.post('/marks', async (req, res) => {
   const { assignment_id, max_marks, entries } = req.body || {};
-  const assignment = db.prepare(`
+  const assignment = await db.prepare(`
     SELECT a.*, c.code AS course_code FROM assignments a LEFT JOIN courses c ON a.course_id = c.id WHERE a.id = ?
   `).get(Number(assignment_id));
   if (!assignment) return res.status(404).json({ error: 'Assignment not found' });
@@ -162,7 +164,7 @@ staffRouter.post('/marks', async (req, res) => {
   for (const e of entries) {
     if (e.marks_obtained === '' || e.marks_obtained === null || e.marks_obtained === undefined) continue; // not graded yet
     const value = Number(e.marks_obtained);
-    const student = db.prepare('SELECT * FROM students WHERE id = ?').get(Number(e.student_id));
+    const student = await db.prepare('SELECT * FROM students WHERE id = ?').get(Number(e.student_id));
     if (!student) { errors.push({ student_id: e.student_id, error: 'Student not found' }); continue; }
     if (!Number.isFinite(value) || value < 0 || value > max) {
       errors.push({ student_id: student.id, name: student.name, error: `Marks must be between 0 and ${max}` });
@@ -172,9 +174,9 @@ staffRouter.post('/marks', async (req, res) => {
   }
   if (errors.length) return res.status(400).json({ error: 'Some marks are invalid — nothing was saved', errors });
 
-  db.exec('BEGIN');
+  await db.exec('BEGIN');
   try {
-    db.prepare('UPDATE assignments SET max_marks = ? WHERE id = ?').run(max, assignment.id);
+    await db.prepare('UPDATE assignments SET max_marks = ? WHERE id = ?').run(max, assignment.id);
     const upsert = db.prepare(`
       INSERT INTO marks (assignment_id, student_id, marks_obtained, max_marks, feedback, graded_at)
       VALUES (?, ?, ?, ?, ?, datetime('now'))
@@ -182,10 +184,10 @@ staffRouter.post('/marks', async (req, res) => {
         marks_obtained = excluded.marks_obtained, max_marks = excluded.max_marks,
         feedback = excluded.feedback, graded_at = excluded.graded_at
     `);
-    for (const t of toSave) upsert.run(assignment.id, t.student.id, t.value, max, t.feedback);
-    db.exec('COMMIT');
+    for (const t of toSave) await upsert.run(assignment.id, t.student.id, t.value, max, t.feedback);
+    await db.exec('COMMIT');
   } catch (err) {
-    db.exec('ROLLBACK');
+    await db.exec('ROLLBACK');
     return res.status(500).json({ error: err.message });
   }
 
@@ -197,7 +199,7 @@ staffRouter.post('/marks', async (req, res) => {
   res.json({ ok: true, saved: toSave.length, notifiedStudent: Boolean(mine) });
 });
 
-staffRouter.get('/marks/:assignmentId', (req, res) => {
-  res.json({ marks: db.prepare('SELECT * FROM marks WHERE assignment_id = ?').all(Number(req.params.assignmentId)) });
+staffRouter.get('/marks/:assignmentId', async (req, res) => {
+  res.json({ marks: await db.prepare('SELECT * FROM marks WHERE assignment_id = ?').all(Number(req.params.assignmentId)) });
 });
 

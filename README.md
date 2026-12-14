@@ -50,3 +50,8 @@ StudyMate.ai works out-of-the-box with zero API keys using its built-in SQLite d
 npm test
 ```
 "# studymate.ai" 
+
+## Database (Supabase)
+Set `DATABASE_URL` in `.env` to your Supabase connection string (Dashboard > Connect > Session pooler).
+Tables are created automatically on first start, with row level security enabled. Without `DATABASE_URL`
+the app uses an embedded local Postgres in `data/pglite`.

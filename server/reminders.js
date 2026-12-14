@@ -2,11 +2,11 @@ import { db, localISODate } from './db.js';
 import { getMaterialAlerts } from './tools.js';
 import { sendMetaWhatsAppReply } from './whatsapp.js';
 
-function pushToStudent(text, actions = []) {
-  const profile = db.prepare('SELECT * FROM student_profile WHERE id = 1').get();
+async function pushToStudent(text, actions = []) {
+  const profile = await db.prepare('SELECT * FROM student_profile WHERE id = 1').get();
   if (!profile?.whatsapp_linked) return null;
   const phone = String(profile.whatsapp_number || '').replace(/[^\d+]/g, '');
-  db.prepare(`
+  await db.prepare(`
     INSERT INTO chat_messages (channel, sender_phone, role, content, actions_taken)
     VALUES ('whatsapp', ?, 'assistant', ?, ?)
   `).run(phone, text, JSON.stringify(actions));
@@ -16,7 +16,7 @@ function pushToStudent(text, actions = []) {
 /** Tell the student on WhatsApp when marks are uploaded. */
 export async function notifyMarksPosted({ title, courseCode, obtained, max, feedback }) {
   const text = `📝 *New marks posted*\n*${title}*${courseCode ? ` (${courseCode})` : ''}: *${obtained}/${max}*${feedback ? `\n_${feedback}_` : ''}`;
-  return pushToStudent(text, [`Marks: ${title} ${obtained}/${max}`]);
+  return await pushToStudent(text, [`Marks: ${title} ${obtained}/${max}`]);
 }
 
 /**
@@ -25,9 +25,9 @@ export async function notifyMarksPosted({ title, courseCode, obtained, max, feed
  */
 export async function runExamMaterialReminders(days = 7) {
   const sent = [];
-  for (const a of getMaterialAlerts(days)) {
+  for (const a of await getMaterialAlerts(days)) {
     const key = `exam-material:${a.id}:${localISODate()}`;
-    if (db.prepare('SELECT 1 FROM reminders_sent WHERE reminder_key = ?').get(key)) continue;
+    if (await db.prepare('SELECT 1 FROM reminders_sent WHERE reminder_key = ?').get(key)) continue;
 
     const when = a.daysLeft === 0 ? 'today' : a.daysLeft === 1 ? 'tomorrow' : `in ${a.daysLeft} days`;
     const text =
@@ -35,7 +35,7 @@ export async function runExamMaterialReminders(days = 7) {
       `Please arrange your notes and send them here, one module at a time (e.g. _"${a.course_code} Module 1: ..."_). ` +
       `Once I have them, ask me for a *question bank* and I'll analyse every module for you.`;
     await pushToStudent(text, [`Reminder: no material for ${a.course_code}`]);
-    db.prepare('INSERT INTO reminders_sent (reminder_key) VALUES (?)').run(key);
+    await db.prepare('INSERT INTO reminders_sent (reminder_key) VALUES (?)').run(key);
     sent.push({ assignment_id: a.id, course: a.course_code, daysLeft: a.daysLeft });
   }
   return sent;

@@ -7,6 +7,7 @@ import path from 'node:path';
 const tmpDb = path.join(os.tmpdir(), `studymate-features-${Date.now()}.db`);
 process.env.DB_PATH = tmpDb;
 
+process.env.AUTH_DISABLED = '1';
 const { db } = await import('../db.js');
 const { runStudyMateAI } = await import('../ai-agent.js');
 const { runExamMaterialReminders } = await import('../reminders.js');
@@ -14,7 +15,7 @@ const { app } = await import('../index.js');
 
 test.after(() => {
   try { db.close(); } catch {}
-  for (const suffix of ['', '-wal', '-shm']) if (fs.existsSync(tmpDb + suffix)) fs.unlinkSync(tmpDb + suffix);
+  for (const suffix of ['', '-wal', '-shm']) if (fs.existsSync(tmpDb + suffix)) fs.rmSync(tmpDb, { recursive: true, force: true });
 });
 
 const wa = (message) => runStudyMateAI({ message, channel: 'whatsapp', senderPhone: '919876543210' });
@@ -27,10 +28,10 @@ async function withServer(fn) {
 const staffHeaders = { 'Content-Type': 'application/json', 'x-staff-pin': 'staff123' };
 
 test('1. "attended DSA class" over WhatsApp is logged and shows on the dashboard', async () => {
-  const before = db.prepare("SELECT * FROM courses WHERE code = 'CS303'").get();
+  const before = await db.prepare("SELECT * FROM courses WHERE code = 'CS303'").get();
   const r = await wa('I attended DSA class today');
   assert.ok(r.reply.includes('CS303'));
-  const after = db.prepare("SELECT * FROM courses WHERE code = 'CS303'").get();
+  const after = await db.prepare("SELECT * FROM courses WHERE code = 'CS303'").get();
   assert.equal(after.attended_classes, before.attended_classes + 1);
 
   await withServer(async (base) => {
@@ -41,7 +42,7 @@ test('1. "attended DSA class" over WhatsApp is logged and shows on the dashboard
   // texting it again must not double count
   const again = await wa('attended DSA today');
   assert.ok(/already logged/i.test(again.reply));
-  const final = db.prepare("SELECT * FROM courses WHERE code = 'CS303'").get();
+  const final = await db.prepare("SELECT * FROM courses WHERE code = 'CS303'").get();
   assert.equal(final.attended_classes, after.attended_classes);
 });
 
@@ -54,7 +55,7 @@ test('2. Exam this week + no notes => software asks for the study material', asy
   assert.equal(sent.length, 1);
   assert.equal(sent[0].course, 'CS304');
   assert.equal((await runExamMaterialReminders(7)).length, 0, 'reminder must be sent only once per day');
-  const pushed = db.prepare("SELECT content FROM chat_messages WHERE role='assistant' AND content LIKE '%don''t have any study material%'").get();
+  const pushed = await db.prepare("SELECT content FROM chat_messages WHERE role='assistant' AND content LIKE '%don''t have any study material%'").get();
   assert.ok(pushed);
 });
 
@@ -71,7 +72,7 @@ test('3. Question bank: refuses without material, then builds from modules 1-5',
   ].join('\n');
   const saved = await wa(material);
   assert.ok(/module\(s\) \*1, 2, 3, 4, 5\*/.test(saved.reply), saved.reply);
-  assert.equal(db.prepare("SELECT COUNT(*) n FROM notes WHERE module IS NOT NULL").get().n, 5);
+  assert.equal((await db.prepare("SELECT COUNT(*) n FROM notes WHERE module IS NOT NULL").get()).n, 5);
 
   const bank = await wa('Analyze all modules 1-5 of DSA and give me a question bank');
   assert.ok(bank.reply.includes('Question Bank'));
@@ -93,13 +94,13 @@ test('4. Staff portal: PIN gate, timetable upload, marks entry shows on student 
     const up = await (await fetch(`${base}/api/staff/timetable/upload`, { method: 'POST', headers: staffHeaders, body: JSON.stringify({ csv, replace: true }) })).json();
     assert.equal(up.imported, 2);
     assert.equal(up.errors.length, 2);
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM timetable').get().n, 2);
+    assert.equal((await db.prepare('SELECT COUNT(*) n FROM timetable').get()).n, 2);
 
     // marks entry: out of 10, Aarav gets 9
     const a = await (await fetch(`${base}/api/staff/assignments`, { method: 'POST', headers: staffHeaders, body: JSON.stringify({ course_id: 3, title: 'DSA Assignment 1', due_date: '2026-12-30', max_marks: 10 }) })).json();
     const bad = await fetch(`${base}/api/staff/marks`, { method: 'POST', headers: staffHeaders, body: JSON.stringify({ assignment_id: a.id, entries: [{ student_id: 1, marks_obtained: 11 }] }) });
     assert.equal(bad.status, 400);
-    assert.equal(db.prepare('SELECT COUNT(*) n FROM marks WHERE assignment_id = ?').get(a.id).n, 0);
+    assert.equal((await db.prepare('SELECT COUNT(*) n FROM marks WHERE assignment_id = ?').get(a.id)).n, 0);
 
     const ok = await (await fetch(`${base}/api/staff/marks`, { method: 'POST', headers: staffHeaders, body: JSON.stringify({ assignment_id: a.id, entries: [{ student_id: 1, marks_obtained: 9, feedback: 'Great' }, { student_id: 2, marks_obtained: 7 }, { student_id: 3, marks_obtained: '' }] }) })).json();
     assert.equal(ok.saved, 2);

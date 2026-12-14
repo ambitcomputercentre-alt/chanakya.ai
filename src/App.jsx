@@ -12,6 +12,7 @@ import {
   Menu,
   X,
   UserCog,
+  LogOut,
 } from 'lucide-react';
 import { api } from './api';
 import DashboardView from './components/DashboardView';
@@ -35,7 +36,7 @@ const NAV_ITEMS = [
   { id: 'staff', label: 'Staff Portal', icon: UserCog, badge: 'Staff' },
 ];
 
-export default function App() {
+export default function App({ user, onLogout }) {
   const [workspace, setWorkspace] = useState(null);
   const [activeTab, setActiveTab] = useState('dashboard');
   const [showSettings, setShowSettings] = useState(false);
@@ -43,6 +44,7 @@ export default function App() {
   const [quickBusy, setQuickBusy] = useState(false);
   const [toast, setToast] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const navItems = NAV_ITEMS.filter((i) => i.id !== 'staff' || user.role === 'staff');
 
   const loadWorkspace = useCallback(async () => {
     const data = await api.getWorkspace();
@@ -106,7 +108,7 @@ export default function App() {
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
-          {NAV_ITEMS.map((item) => {
+          {navItems.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -146,6 +148,7 @@ export default function App() {
           <div className="mb-2 rounded-xl bg-slate-50 p-3 text-xs">
             <p className="font-bold text-slate-800">{workspace.profile?.name}</p>
             <p className="truncate text-slate-500">{workspace.profile?.semester} • {workspace.profile?.major}</p>
+            <p className="truncate text-slate-400">{workspace.profile?.college}</p>
           </div>
           <button
             onClick={() => setShowSettings(true)}
@@ -153,6 +156,13 @@ export default function App() {
           >
             <Settings className="h-4 w-4" />
             Profile, AI &amp; WhatsApp Setup
+          </button>
+          <button
+            onClick={onLogout}
+            className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-50"
+          >
+            <LogOut className="h-4 w-4" />
+            Log out ({user.role})
           </button>
         </div>
       </aside>
@@ -235,7 +245,7 @@ export default function App() {
           {activeTab === 'timetable' && <TimetableEventsView workspace={workspace} onRefresh={loadWorkspace} />}
           {activeTab === 'notes' && <NotesView workspace={workspace} onRefresh={loadWorkspace} />}
           {activeTab === 'ai' && <AIChatView workspace={workspace} onRefresh={loadWorkspace} />}
-          {activeTab === 'staff' && <StaffPortalView onRefresh={loadWorkspace} />}
+          {activeTab === 'staff' && user.role === 'staff' && <StaffPortalView onRefresh={loadWorkspace} />}
           {activeTab === 'whatsapp' && (
             <WhatsAppHubView
               workspace={workspace}

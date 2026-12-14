@@ -6,6 +6,7 @@ import path from 'node:path';
 
 const tmpDb = path.join(os.tmpdir(), `studymate-test-${Date.now()}.db`);
 process.env.DB_PATH = tmpDb;
+process.env.AUTH_DISABLED = '1';
 
 const { db } = await import('../db.js');
 const { executeTool, computeAttendanceStats } = await import('../tools.js');
@@ -18,7 +19,7 @@ test.after(() => {
   } catch {}
   for (const suffix of ['', '-wal', '-shm']) {
     if (fs.existsSync(tmpDb + suffix)) {
-      fs.unlinkSync(tmpDb + suffix);
+      fs.rmSync(tmpDb, { recursive: true, force: true });
     }
   }
 });
@@ -34,7 +35,7 @@ test('attendance advisor math calculates safe skips and needed classes', () => {
 });
 
 test('WhatsApp AI chat can mark attendance, add assignment, and save note into DB', async () => {
-  const beforeCourse = db.prepare("SELECT * FROM courses WHERE code = 'CS301'").get();
+  const beforeCourse = await db.prepare("SELECT * FROM courses WHERE code = 'CS301'").get();
 
   const attRes = await runStudyMateAI({
     message: 'Attended OS lecture today',
@@ -43,7 +44,7 @@ test('WhatsApp AI chat can mark attendance, add assignment, and save note into D
   });
   assert.ok(attRes.actionsTaken.some((a) => a.includes('CS301')));
 
-  const afterCourse = db.prepare("SELECT * FROM courses WHERE code = 'CS301'").get();
+  const afterCourse = await db.prepare("SELECT * FROM courses WHERE code = 'CS301'").get();
   assert.equal(afterCourse.attended_classes, beforeCourse.attended_classes + 1);
   assert.equal(afterCourse.total_classes, beforeCourse.total_classes + 1);
 
@@ -53,7 +54,7 @@ test('WhatsApp AI chat can mark attendance, add assignment, and save note into D
     senderPhone: '919876543210',
   });
   assert.ok(assignRes.actionsTaken.some((a) => a.toLowerCase().includes('added')));
-  const createdAssign = db
+  const createdAssign = await db
     .prepare("SELECT * FROM assignments WHERE created_via = 'whatsapp' AND lower(title) LIKE '%dbms%' ORDER BY id DESC LIMIT 1")
     .get();
   assert.ok(createdAssign);
@@ -65,7 +66,7 @@ test('WhatsApp AI chat can mark attendance, add assignment, and save note into D
     senderPhone: '919876543210',
   });
   assert.ok(noteRes.actionsTaken.some((a) => a.toLowerCase().includes('note')));
-  const createdNote = db
+  const createdNote = await db
     .prepare("SELECT * FROM notes WHERE created_via = 'whatsapp' AND content LIKE '%3-way handshake%'")
     .get();
   assert.ok(createdNote);
@@ -136,12 +137,12 @@ test('Meta & Twilio WhatsApp webhooks and HTTP workspace endpoints work end-to-e
   }
 });
 
-test('Direct tool execution: study plan and GPA', () => {
-  const plan = executeTool('generate_study_plan', { hours_available: 4 }, { channel: 'web' });
+test('Direct tool execution: study plan and GPA', async () => {
+  const plan = await executeTool('generate_study_plan', { hours_available: 4 }, { channel: 'web' });
   assert.equal(plan.ok, true);
   assert.ok(plan.data.blocks.length >= 1);
 
-  const gpa = executeTool('calculate_gpa', {}, { channel: 'web' });
+  const gpa = await executeTool('calculate_gpa', {}, { channel: 'web' });
   assert.equal(gpa.ok, true);
   assert.ok(gpa.data.gpa > 0);
 });

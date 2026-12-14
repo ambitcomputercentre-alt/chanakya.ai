@@ -1,16 +1,16 @@
 import { db, getSetting } from './db.js';
 import { runStudyMateAI } from './ai-agent.js';
 
-export function logWhatsAppEvent(direction, phone, message, status, payload) {
-  db.prepare(`
+export async function logWhatsAppEvent(direction, phone, message, status, payload) {
+  await db.prepare(`
     INSERT INTO whatsapp_logs (direction, phone, message, status, payload_json)
     VALUES (?, ?, ?, ?, ?)
   `).run(direction, phone, message, status, JSON.stringify(payload || {}));
 }
 
 export async function sendMetaWhatsAppReply(toPhone, text) {
-  const accessToken = getSetting('WHATSAPP_ACCESS_TOKEN', '');
-  const phoneNumberId = getSetting('WHATSAPP_PHONE_NUMBER_ID', '');
+  const accessToken = await getSetting('WHATSAPP_ACCESS_TOKEN', '');
+  const phoneNumberId = await getSetting('WHATSAPP_PHONE_NUMBER_ID', '');
 
   const payload = {
     messaging_product: 'whatsapp',
@@ -21,7 +21,7 @@ export async function sendMetaWhatsAppReply(toPhone, text) {
   };
 
   if (!accessToken || !phoneNumberId) {
-    logWhatsAppEvent('outbound', toPhone, text, 'simulated_local', payload);
+    await logWhatsAppEvent('outbound', toPhone, text, 'simulated_local', payload);
     return { sentViaApi: false, status: 'simulated_local', payload };
   }
 
@@ -39,19 +39,19 @@ export async function sendMetaWhatsAppReply(toPhone, text) {
     );
     const data = await res.json();
     const status = res.ok ? 'sent_via_meta_api' : `meta_error_${res.status}`;
-    logWhatsAppEvent('outbound', toPhone, text, status, { request: payload, response: data });
+    await logWhatsAppEvent('outbound', toPhone, text, status, { request: payload, response: data });
     return { sentViaApi: res.ok, status, data };
   } catch (err) {
-    logWhatsAppEvent('outbound', toPhone, text, 'network_error', { error: err.message });
+    await logWhatsAppEvent('outbound', toPhone, text, 'network_error', { error: err.message });
     return { sentViaApi: false, status: 'network_error', error: err.message };
   }
 }
 
-export function verifyMetaWebhook(req, res) {
+export async function verifyMetaWebhook(req, res) {
   const mode = req.query['hub.mode'];
   const token = req.query['hub.verify_token'];
   const challenge = req.query['hub.challenge'];
-  const expectedToken = getSetting('WHATSAPP_VERIFY_TOKEN', 'studymate_verify_token');
+  const expectedToken = await getSetting('WHATSAPP_VERIFY_TOKEN', 'studymate_verify_token');
 
   if (mode === 'subscribe' && token === expectedToken) {
     return res.status(200).send(challenge);
@@ -77,7 +77,7 @@ export async function handleMetaWebhook(req, res) {
       return res.status(200).json({ status: 'ignored_empty_text' });
     }
 
-    logWhatsAppEvent('inbound', fromPhone, text, 'received', body);
+    await logWhatsAppEvent('inbound', fromPhone, text, 'received', body);
 
     const aiResult = await runStudyMateAI({
       message: text,
@@ -110,7 +110,7 @@ export async function handleTwilioWebhook(req, res) {
       return res.status(200).send('<Response></Response>');
     }
 
-    logWhatsAppEvent('inbound', fromPhone, text, 'received_twilio', req.body);
+    await logWhatsAppEvent('inbound', fromPhone, text, 'received_twilio', req.body);
 
     const aiResult = await runStudyMateAI({
       message: text,
@@ -118,7 +118,7 @@ export async function handleTwilioWebhook(req, res) {
       senderPhone: fromPhone,
     });
 
-    logWhatsAppEvent('outbound', fromPhone, aiResult.reply, 'twiml_replied', {
+    await logWhatsAppEvent('outbound', fromPhone, aiResult.reply, 'twiml_replied', {
       actionsTaken: aiResult.actionsTaken,
     });
 
@@ -140,7 +140,7 @@ export async function handleWhatsAppSimulate(req, res) {
     return res.status(400).json({ error: 'Message is required' });
   }
 
-  const profile = db.prepare('SELECT whatsapp_number FROM student_profile WHERE id = 1').get();
+  const profile = await db.prepare('SELECT whatsapp_number FROM student_profile WHERE id = 1').get();
   const senderPhone = (phone || profile?.whatsapp_number || '+91 98765 43210').replace(/[^\d+]/g, '') || '919876543210';
 
   const simulatedWebhookPayload = {
@@ -154,8 +154,8 @@ export async function handleWhatsAppSimulate(req, res) {
             value: {
               messaging_product: 'whatsapp',
               metadata: {
-                display_phone_number: getSetting('WHATSAPP_BUSINESS_NUMBER', '+1 555 019 2026'),
-                phone_number_id: getSetting('WHATSAPP_PHONE_NUMBER_ID', 'SIMULATED_PHONE_ID'),
+                display_phone_number: await getSetting('WHATSAPP_BUSINESS_NUMBER', '+1 555 019 2026'),
+                phone_number_id: await getSetting('WHATSAPP_PHONE_NUMBER_ID', 'SIMULATED_PHONE_ID'),
               },
               messages: [
                 {
@@ -173,7 +173,7 @@ export async function handleWhatsAppSimulate(req, res) {
     ],
   };
 
-  logWhatsAppEvent('inbound', senderPhone, String(message).trim(), 'simulated_inbound', simulatedWebhookPayload);
+  await logWhatsAppEvent('inbound', senderPhone, String(message).trim(), 'simulated_inbound', simulatedWebhookPayload);
 
   const aiResult = await runStudyMateAI({
     message: String(message).trim(),
