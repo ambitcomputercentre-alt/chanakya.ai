@@ -8,7 +8,7 @@
     "dev": "concurrently -k -n API,WEB -c cyan,green \"node server/index.js\" \"vite\"",
     "build": "vite build",
     "start": "node server/index.js",
-    "test": "node --test server/tests/accounts.test.js server/tests/agent.test.js server/tests/api.test.js"
+    "test": "node --test server/tests/accounts.test.js server/tests/agent.test.js server/tests/guide.test.js server/tests/api.test.js"
   },
   "dependencies": {
     "cors": "^2.8.5",

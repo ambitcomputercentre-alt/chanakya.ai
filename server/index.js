@@ -10,6 +10,7 @@ import { getStudentProfile, updateStudentProfile } from './accounts.js';
 import { requireAuth, requireRole, rateLimit } from './auth.js';
 import { createAuthRouter, safely } from './auth-routes.js';
 import { seedSampleData } from './sample-data.js';
+import { handleGuide } from './guide.js';
 import {
   HttpError,
   cleanText,
@@ -72,6 +73,13 @@ app.get('/api/health', (_req, res) => {
 });
 
 app.use(createAuthRouter(express)); // sign up, log in, log out, /me, college search, staff overview
+
+// Public "Talk to Chanakya" guide on the home page: no login, so it is tightly rate limited.
+const guideLimit = rateLimit({
+  windowMs: 60 * 1000, max: 8, keyFn: (req) => `guide:${req.ip || 'unknown'}`,
+  message: 'You are asking very quickly. Please wait a minute and try again.',
+});
+app.post('/api/guide', guideLimit, handleGuide);
 
 // WhatsApp webhooks are called by Meta/Twilio, not by a logged-in browser.
 // They check their own signature or token (see whatsapp.js).

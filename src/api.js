@@ -32,6 +32,7 @@ export const api = {
   logout: () => request('/api/auth/logout', { method: 'POST' }),
   me: () => request('/api/auth/me'),
   colleges: (q = '') => request(`/api/colleges?q=${encodeURIComponent(q)}`),
+  guide: (question) => request('/api/guide', json('POST', { question })),
   // student workspace
   getWorkspace: () => request('/api/workspace'),
   updateProfile: (payload) => request('/api/profile', json('PUT', payload)),

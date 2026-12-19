@@ -20,6 +20,7 @@
 
 :root {
   --font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
   --font-body: "Instrument Sans", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
 }
 
@@ -42,3 +43,19 @@
 @media (prefers-reduced-motion: reduce) { .float-a, .float-b { animation: none; } }
 
 html { scroll-behavior: smooth; }
+
+/* "Talk to Chanakya" orb */
+.orb { position: relative; }
+.orb-ring { position: absolute; inset: -6px; border-radius: 9999px; border: 1px solid rgba(245, 165, 36, 0.35); opacity: 0.6; }
+.orb[data-state="listening"] .orb-ring { animation: orb-pulse 1.4s ease-out infinite; border-color: rgba(245, 165, 36, 0.9); }
+.orb[data-state="listening"] .orb-ring.r2 { animation-delay: 0.45s; }
+.orb[data-state="speaking"] .orb-ring { animation: orb-pulse 0.9s ease-out infinite; border-color: rgba(154, 166, 245, 0.9); }
+.orb[data-state="speaking"] .orb-ring.r2 { animation-delay: 0.3s; }
+.orb[data-state="thinking"] .orb-core { animation: orb-spin 2.4s linear infinite; }
+@keyframes orb-pulse { 0% { transform: scale(1); opacity: 0.9; } 100% { transform: scale(1.7); opacity: 0; } }
+@keyframes orb-spin { to { transform: rotate(360deg); } }
+.caret::after { content: "_"; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) {
+  .orb-ring, .orb-core, .caret::after { animation: none !important; }
+}
