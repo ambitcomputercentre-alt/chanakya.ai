@@ -11,10 +11,10 @@ import {
   Send,
   Menu,
   X,
-  UserCog,
   LogOut,
 } from 'lucide-react';
 import { api } from './api';
+import { ChanakyaMark, CompassPattern } from './pages/Art.jsx';
 import DashboardView from './components/DashboardView';
 import CoursesView from './components/CoursesView';
 import AssignmentsView from './components/AssignmentsView';
@@ -23,7 +23,6 @@ import NotesView from './components/NotesView';
 import AIChatView from './components/AIChatView';
 import WhatsAppHubView from './components/WhatsAppHubView';
 import SettingsModal from './components/SettingsModal';
-import StaffPortalView from './components/StaffPortalView';
 
 const NAV_ITEMS = [
   { id: 'dashboard', label: 'Dashboard', icon: LayoutDashboard },
@@ -31,9 +30,8 @@ const NAV_ITEMS = [
   { id: 'assignments', label: 'Assignments & Exams', icon: CheckSquare },
   { id: 'timetable', label: 'Timetable & Events', icon: CalendarDays },
   { id: 'notes', label: 'Notes Vault', icon: FileText },
-  { id: 'ai', label: 'StudyMate AI', icon: Sparkles },
+  { id: 'ai', label: 'Chanakya', icon: Sparkles },
   { id: 'whatsapp', label: 'WhatsApp AI', icon: MessageCircle, badge: 'Live' },
-  { id: 'staff', label: 'Staff Portal', icon: UserCog, badge: 'Staff' },
 ];
 
 export default function App({ user, onLogout }) {
@@ -44,7 +42,6 @@ export default function App({ user, onLogout }) {
   const [quickBusy, setQuickBusy] = useState(false);
   const [toast, setToast] = useState(null);
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const navItems = NAV_ITEMS.filter((i) => i.id !== 'staff' || user.role === 'staff');
 
   const loadWorkspace = useCallback(async () => {
     const data = await api.getWorkspace();
@@ -61,7 +58,7 @@ export default function App({ user, onLogout }) {
     if (promptText === undefined) setQuickPrompt('');
     setQuickBusy(true);
     try {
-      const res = await api.sendAIChat(text, 'web');
+      const res = await api.sendAIChat(text);
       await loadWorkspace();
       const summary = res.actionsTaken?.length
         ? `Done: ${res.actionsTaken.join(', ')}`
@@ -78,37 +75,44 @@ export default function App({ user, onLogout }) {
       <div className="flex min-h-screen items-center justify-center bg-slate-50">
         <div className="flex items-center gap-2.5 text-sm font-semibold text-slate-600">
           <Sparkles className="h-5 w-5 animate-spin text-indigo-600" />
-          Loading StudyMate.ai...
+          Loading Chanakya...
         </div>
       </div>
     );
   }
 
+  const firstName = (workspace.profile?.name || '').split(' ')[0] || 'there';
+  const startOfToday = new Date();
+  startOfToday.setHours(0, 0, 0, 0);
+  const dueSoon = workspace.assignments.filter(
+    (a) => a.status !== 'completed' && (new Date(`${a.due_date}T00:00:00`) - startOfToday) / 86400000 <= 3
+  ).length;
+  const classesToday = workspace.timetable.filter((t) => t.day_of_week === workspace.todayDay).length;
+  const summaryLine = `${classesToday} class${classesToday === 1 ? '' : 'es'} today · ${dueSoon} deadline${dueSoon === 1 ? '' : 's'} in the next 3 days`;
+
   return (
-    <div className="flex min-h-screen bg-slate-50 text-slate-900">
+    <div className="flex min-h-screen bg-[#F6F5FB] text-slate-900">
       {/* Sidebar */}
       <aside
-        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col border-r border-slate-200 bg-white transition-transform lg:static lg:translate-x-0 ${
+        className={`fixed inset-y-0 left-0 z-40 flex w-64 flex-col bg-[#11153A] text-indigo-100 transition-transform lg:static lg:translate-x-0 ${
           mobileMenuOpen ? 'translate-x-0' : '-translate-x-full'
         }`}
       >
-        <div className="flex items-center justify-between border-b border-slate-100 px-5 py-4">
+        <div className="flex items-center justify-between border-b border-white/10 px-5 py-4">
           <div className="flex items-center gap-2.5">
-            <div className="flex h-9 w-9 items-center justify-center rounded-xl bg-gradient-to-br from-indigo-600 to-emerald-500 text-white shadow-xs">
-              <Sparkles className="h-5 w-5" />
-            </div>
+            <ChanakyaMark size={36} />
             <div>
-              <span className="text-base font-extrabold tracking-tight text-slate-900">studymate.ai</span>
-              <p className="text-[11px] font-medium text-slate-500">College OS + WhatsApp AI</p>
+              <span className="text-lg font-extrabold tracking-tight text-white" style={{ fontFamily: 'var(--font-display)' }}>Chanakya</span>
+              <p className="text-[11px] font-medium text-indigo-300">Your college command centre</p>
             </div>
           </div>
-          <button onClick={() => setMobileMenuOpen(false)} className="rounded-lg p-1 text-slate-500 lg:hidden">
+          <button onClick={() => setMobileMenuOpen(false)} className="rounded-lg p-1 text-indigo-200 lg:hidden">
             <X className="h-5 w-5" />
           </button>
         </div>
 
         <nav className="flex-1 space-y-1 p-3">
-          {navItems.map((item) => {
+          {NAV_ITEMS.map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
             return (
@@ -122,8 +126,8 @@ export default function App({ user, onLogout }) {
                   active
                     ? item.id === 'whatsapp'
                       ? 'bg-emerald-600 text-white shadow-xs'
-                      : 'bg-indigo-600 text-white shadow-xs'
-                    : 'text-slate-600 hover:bg-slate-100 hover:text-slate-900'
+                      : 'bg-saffron-500 text-[#11153A] shadow-xs'
+                    : 'text-indigo-200 hover:bg-white/10 hover:text-white'
                 }`}
               >
                 <span className="flex items-center gap-3">
@@ -144,25 +148,29 @@ export default function App({ user, onLogout }) {
           })}
         </nav>
 
-        <div className="border-t border-slate-100 p-3">
-          <div className="mb-2 rounded-xl bg-slate-50 p-3 text-xs">
-            <p className="font-bold text-slate-800">{workspace.profile?.name}</p>
-            <p className="truncate text-slate-500">{workspace.profile?.semester} • {workspace.profile?.major}</p>
-            <p className="truncate text-slate-400">{workspace.profile?.college}</p>
+        <div className="border-t border-white/10 p-3">
+          <div className="mb-2 rounded-xl bg-white/10 p-3 text-xs">
+            <p className="font-bold text-white">{workspace.profile?.name}</p>
+            <p className="truncate text-indigo-200">{workspace.profile?.semester} • {workspace.profile?.major}</p>
+            {user?.trial && (
+              <p className="mt-1 font-semibold text-saffron-400">
+                {user.trial.active ? `Free AI trial: ${user.trial.daysLeft} days left` : 'Free AI trial ended'}
+              </p>
+            )}
           </div>
           <button
             onClick={() => setShowSettings(true)}
-            className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 hover:text-slate-900"
+            className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-white/10 hover:text-white"
           >
             <Settings className="h-4 w-4" />
-            Profile, AI &amp; WhatsApp Setup
+            Profile &amp; settings
           </button>
           <button
             onClick={onLogout}
-            className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-rose-600 transition hover:bg-rose-50"
+            className="flex w-full items-center gap-2.5 rounded-xl px-3.5 py-2 text-xs font-semibold text-indigo-200 transition hover:bg-white/10 hover:text-white"
           >
             <LogOut className="h-4 w-4" />
-            Log out ({user.role})
+            Log out
           </button>
         </div>
       </aside>
@@ -233,6 +241,29 @@ export default function App({ user, onLogout }) {
         )}
 
         <main className="mx-auto w-full max-w-7xl flex-1 p-4 lg:p-6">
+          {workspace.courses.length === 0 && workspace.assignments.length === 0 && (
+            <div className="mb-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-indigo-200 bg-indigo-50 px-4 py-3 text-sm text-indigo-950">
+              <span>Your account is empty. Add your courses in Courses &amp; Attendance, or fill it with example data to explore.</span>
+              <button
+                onClick={() => api.loadSampleData().then(loadWorkspace)}
+                className="rounded-lg bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-indigo-700"
+              >
+                Load example data
+              </button>
+            </div>
+          )}
+          {activeTab === 'dashboard' && (
+            <div className="relative mb-5 overflow-hidden rounded-3xl bg-gradient-to-br from-[#0C0F33] via-[#11153A] to-[#232A6B] p-6 text-white">
+              <CompassPattern className="pointer-events-none absolute -right-16 -top-20 h-72 w-72 text-white opacity-[0.1]" />
+              <p className="relative text-sm text-indigo-200">
+                {new Date().toLocaleDateString(undefined, { weekday: 'long', day: 'numeric', month: 'long' })}
+              </p>
+              <h1 className="relative mt-1 text-2xl font-extrabold sm:text-3xl" style={{ fontFamily: 'var(--font-display)' }}>
+                Namaste, {firstName}.
+              </h1>
+              <p className="relative mt-1 text-indigo-100/90">{summaryLine}</p>
+            </div>
+          )}
           {activeTab === 'dashboard' && (
             <DashboardView
               workspace={workspace}
@@ -245,7 +276,6 @@ export default function App({ user, onLogout }) {
           {activeTab === 'timetable' && <TimetableEventsView workspace={workspace} onRefresh={loadWorkspace} />}
           {activeTab === 'notes' && <NotesView workspace={workspace} onRefresh={loadWorkspace} />}
           {activeTab === 'ai' && <AIChatView workspace={workspace} onRefresh={loadWorkspace} />}
-          {activeTab === 'staff' && user.role === 'staff' && <StaffPortalView onRefresh={loadWorkspace} />}
           {activeTab === 'whatsapp' && (
             <WhatsAppHubView
               workspace={workspace}

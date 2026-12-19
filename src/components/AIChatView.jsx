@@ -45,7 +45,7 @@ export default function AIChatView({ workspace, onRefresh }) {
             <Sparkles className="h-4 w-4" />
           </div>
           <div>
-            <h2 className="text-sm font-bold text-slate-900">StudyMate AI Command Center</h2>
+            <h2 className="text-sm font-bold text-slate-900">Chanakya Assistant</h2>
             <p className="text-xs text-slate-500">
               One unified AI connected to your courses, attendance, deadlines, notes, timetable &amp; events
             </p>
@@ -108,7 +108,7 @@ export default function AIChatView({ workspace, onRefresh }) {
         {sending && (
           <div className="flex items-center gap-2 text-xs text-slate-500">
             <Sparkles className="h-3.5 w-3.5 animate-spin text-indigo-600" />
-            StudyMate AI is checking your workspace &amp; updating records...
+            Chanakya is checking your workspace &amp; updating records...
           </div>
         )}
         <div ref={bottomRef} />
@@ -125,7 +125,7 @@ export default function AIChatView({ workspace, onRefresh }) {
         <input
           value={input}
           onChange={(e) => setInput(e.target.value)}
-          placeholder="Ask StudyMate AI to add assignments, mark attendance, check timetable, save notes..."
+          placeholder="Ask Chanakya to add assignments, mark attendance, check timetable, save notes..."
           className="flex-1 rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-sm outline-none focus:border-indigo-500"
         />
         <button

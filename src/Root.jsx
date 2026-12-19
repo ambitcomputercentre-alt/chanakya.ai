@@ -1,42 +1,73 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Sparkles } from 'lucide-react';
-import { api, session } from './api';
+import { api } from './api';
+import { getToken, setToken, clearToken } from './auth';
 import App from './App.jsx';
-import HomePage from './components/HomePage.jsx';
-import AuthPage from './components/AuthPage.jsx';
+import Landing from './pages/Landing.jsx';
+import Login from './pages/Login.jsx';
+import Signup from './pages/Signup.jsx';
+import StaffHome from './pages/StaffHome.jsx';
+
+export function go(path) {
+  window.location.hash = `#${path}`;
+}
+
+function Redirect({ to }) {
+  useEffect(() => go(to), [to]);
+  return null;
+}
 
 export default function Root() {
+  const [hash, setHash] = useState(window.location.hash || '#/');
   const [user, setUser] = useState(null);
-  const [checking, setChecking] = useState(Boolean(session.token));
-  const [page, setPage] = useState('home'); // home | login | signup
-  const [role, setRole] = useState('student');
+  const [checking, setChecking] = useState(Boolean(getToken()));
 
   useEffect(() => {
-    if (session.token) api.me().then((r) => setUser(r.user)).catch(() => session.clear()).finally(() => setChecking(false));
-    const onLogout = () => { setUser(null); setPage('login'); };
-    window.addEventListener('studymate:logout', onLogout);
-    return () => window.removeEventListener('studymate:logout', onLogout);
+    const onHash = () => {
+      setHash(window.location.hash || '#/');
+      window.scrollTo(0, 0);
+    };
+    window.addEventListener('hashchange', onHash);
+    return () => window.removeEventListener('hashchange', onHash);
   }, []);
 
-  const logout = async () => { await api.logout(); session.clear(); setUser(null); setPage('home'); };
-  const go = (p, r) => { if (r) setRole(r); setPage(p); window.scrollTo(0, 0); };
+  useEffect(() => {
+    if (!getToken()) return;
+    api.me()
+      .then((r) => setUser(r.user))
+      .catch(() => clearToken())
+      .finally(() => setChecking(false));
+  }, []);
 
-  if (checking) {
-    return (
-      <div className="flex min-h-screen items-center justify-center bg-slate-50">
-        <Sparkles className="h-6 w-6 animate-spin text-indigo-600" />
-      </div>
-    );
+  function onAuthed({ token, user: u }) {
+    setToken(token);
+    setUser(u);
+    go('/app');
   }
-  if (user) return <App user={user} onLogout={logout} />;
-  if (page === 'home') return <HomePage onGo={go} />;
-  return (
-    <AuthPage
-      key={`${page}-${role}`}
-      mode={page}
-      initialRole={role}
-      onGo={go}
-      onAuthed={(token, u) => { session.set(token); setUser(u); }}
-    />
-  );
+
+  async function logout() {
+    try { await api.logout(); } catch { /* already signed out */ }
+    clearToken();
+    setUser(null);
+    go('/');
+  }
+
+  const route = hash.replace(/^#/, '') || '/';
+
+  if (route === '/app') {
+    if (checking) {
+      return (
+        <div className="flex min-h-screen items-center justify-center bg-slate-50 text-sm font-semibold text-slate-600">
+          <Sparkles className="mr-2 h-5 w-5 animate-spin text-indigo-600" /> Loading Chanakya...
+        </div>
+      );
+    }
+    if (!user) return <Redirect to="/login" />;
+    return user.role === 'student'
+      ? <App user={user} onLogout={logout} />
+      : <StaffHome user={user} onLogout={logout} />;
+  }
+  if (route === '/login') return <Login onAuthed={onAuthed} />;
+  if (route === '/signup') return <Signup onAuthed={onAuthed} />;
+  return <Landing signedIn={Boolean(user)} />;
 }

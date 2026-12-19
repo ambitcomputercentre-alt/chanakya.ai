@@ -59,7 +59,7 @@ export default function TimetableEventsView({ workspace, onRefresh }) {
           <div>
             <h1 className="text-xl font-bold text-slate-900">Weekly Class Timetable</h1>
             <p className="text-sm text-slate-500">
-              Today is <strong className="text-indigo-600">{todayDay}</strong>. Ask StudyMate AI on WhatsApp &quot;What classes do I have today?&quot; anytime.
+              Today is <strong className="text-indigo-600">{todayDay}</strong>. Ask Chanakya on WhatsApp &quot;What classes do I have today?&quot; anytime.
             </p>
           </div>
           <button

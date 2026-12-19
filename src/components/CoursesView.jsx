@@ -47,7 +47,7 @@ export default function CoursesView({ workspace, onRefresh }) {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Courses, Attendance &amp; GPA</h1>
           <p className="text-sm text-slate-500">
-            Track attendance against your {target}% target. You can also update these by texting StudyMate AI on WhatsApp.
+            Track attendance against your {target}% target. You can also update these by texting Chanakya on WhatsApp.
           </p>
         </div>
         <div className="flex items-center gap-3">

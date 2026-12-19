@@ -1,16 +1,30 @@
-import 'express-async-errors';
 import 'dotenv/config';
 import fs from 'node:fs';
 import path from 'node:path';
 import express from 'express';
 import cors from 'cors';
-import { db, seedInitialData, getAllSettingsMasked, setSetting, localISODate } from './db.js';
-import { computeAttendanceStats, getTodayDayName, getMaterialAlerts, getAttendanceToday, getMarksForStudent } from './tools.js';
-import { staffRouter } from './staff.js';
-import { authRouter, requireLogin } from './auth.js';
-import { lockDownTables } from './pg.js';
-import { runExamMaterialReminders, startReminderScheduler } from './reminders.js';
-import { runStudyMateAI } from './ai-agent.js';
+import { db, getPublicSettings } from './db.js';
+import { computeAttendanceStats, getTodayDayName } from './tools.js';
+import { runChanakyaAI } from './ai-agent.js';
+import { getStudentProfile, updateStudentProfile } from './accounts.js';
+import { requireAuth, requireRole, rateLimit } from './auth.js';
+import { createAuthRouter, safely } from './auth-routes.js';
+import { seedSampleData } from './sample-data.js';
+import {
+  HttpError,
+  cleanText,
+  cleanColor,
+  isIsoDate,
+  isClockTime,
+  oneOf,
+  ASSIGNMENT_TYPES,
+  PRIORITIES,
+  STATUSES,
+  EVENT_CATEGORIES,
+  RSVP_STATUSES,
+  WEEKDAYS,
+  SESSION_TYPES,
+} from './validate.js';
 import {
   verifyMetaWebhook,
   handleMetaWebhook,
@@ -21,71 +35,115 @@ import {
 export const app = express();
 const PORT = Number(process.env.PORT || 3001);
 
-app.use(cors());
-app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true }));
+if (process.env.TRUST_PROXY) app.set('trust proxy', process.env.TRUST_PROXY === 'true' ? 1 : process.env.TRUST_PROXY);
 
-await lockDownTables();
-app.use('/api', requireLogin);
-app.use('/api/auth', authRouter);
+// The website and the API are served from the same address, so browsers need no CORS.
+// To allow another origin (for example a desktop app), list it in CORS_ORIGINS.
+const corsOrigins = (process.env.CORS_ORIGINS || '').split(',').map((s) => s.trim()).filter(Boolean);
+app.use(cors({ origin: corsOrigins.length ? corsOrigins : false }));
 
-// --- Health & Workspace Snapshot ---
-app.get('/api/health', (_req, res) => {
-  res.json({ ok: true, service: 'studymate.ai', time: new Date().toISOString() });
+app.use((_req, res, next) => {
+  res.set({
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+  });
+  next();
 });
 
-app.get('/api/workspace', async (req, res) => {
-  const profile = await db.prepare('SELECT * FROM student_profile WHERE id = 1').get();
-  // Show the logged-in person's own details instead of the demo profile
-  if (req.user) {
-    const d = JSON.parse(req.user.details || '{}');
-    Object.assign(profile, {
-      name: req.user.name, college: req.user.college, major: d.department || profile.major,
-      semester: d.semester ? `Sem ${d.semester}` : (d.semesters?.length ? `Sem ${d.semesters.join(', ')}` : profile.semester),
-      whatsapp_number: req.user.phone || profile.whatsapp_number,
-    });
-  }
+// Keep the raw bytes of each request body: WhatsApp (Meta) signs them, and we verify that signature.
+app.use(express.json({
+  limit: '2mb',
+  verify: (req, _res, buf) => {
+    req.rawBody = buf;
+  },
+}));
+app.use(express.urlencoded({ extended: true }));
+
+app.use('/api', (_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
+
+// ---------- Public routes ----------
+
+app.get('/api/health', (_req, res) => {
+  res.json({ ok: true, service: 'chanakya', time: new Date().toISOString() });
+});
+
+app.use(createAuthRouter(express)); // sign up, log in, log out, /me, college search, staff overview
+
+// WhatsApp webhooks are called by Meta/Twilio, not by a logged-in browser.
+// They check their own signature or token (see whatsapp.js).
+app.get('/api/whatsapp/webhook', verifyMetaWebhook);
+app.post('/api/whatsapp/webhook', handleMetaWebhook);
+app.post('/api/whatsapp/twilio', handleTwilioWebhook);
+
+// ---------- Everything below is for logged-in students ----------
+
+app.use('/api', requireAuth, requireRole('student'));
+
+const owner = (req) => req.user.id;
+
+function ownsCourse(courseId, userId) {
+  return Boolean(db.prepare('SELECT 1 AS x FROM courses WHERE id = ? AND owner_id = ?').get(courseId, userId));
+}
+
+function checkedCourseId(raw, userId) {
+  if (raw === undefined || raw === null || raw === '') return null;
+  const id = Number(raw);
+  if (!Number.isInteger(id) || !ownsCourse(id, userId)) throw new HttpError(400, 'That course does not exist in your account.', 'course_id');
+  return id;
+}
+
+function requireDate(value, field = 'due_date') {
+  if (!isIsoDate(value)) throw new HttpError(400, 'Enter the date as YYYY-MM-DD.', field);
+  return String(value);
+}
+
+app.get('/api/workspace', safely(async (req, res) => {
+  const uid = owner(req);
+  const profile = getStudentProfile(uid);
   const targetPct = profile?.attendance_target ?? 75;
 
-  const courses = (await db.prepare('SELECT * FROM courses ORDER BY code ASC').all()).map((c) => ({
+  const courses = db.prepare('SELECT * FROM courses WHERE owner_id = ? ORDER BY code ASC').all(uid).map((c) => ({
     ...c,
     ...computeAttendanceStats(c.attended_classes, c.total_classes, targetPct),
   }));
 
-  const assignments = await db.prepare(`
+  const assignments = db.prepare(`
     SELECT a.*, c.code as course_code, c.name as course_name, c.color as course_color
     FROM assignments a
     LEFT JOIN courses c ON a.course_id = c.id
+    WHERE a.owner_id = ?
     ORDER BY a.due_date ASC, a.id DESC
-  `).all();
+  `).all(uid);
 
-  const timetable = await db.prepare(`
+  const timetable = db.prepare(`
     SELECT t.*, c.code as course_code, c.name as course_name, c.color as course_color
     FROM timetable t
     JOIN courses c ON t.course_id = c.id
+    WHERE t.owner_id = ?
     ORDER BY t.start_time ASC
-  `).all();
+  `).all(uid);
 
-  const events = await db.prepare('SELECT * FROM events ORDER BY event_date ASC, event_time ASC').all();
+  const events = db.prepare('SELECT * FROM events WHERE owner_id = ? ORDER BY event_date ASC, event_time ASC').all(uid);
 
-  const notes = await db.prepare(`
+  const notes = db.prepare(`
     SELECT n.*, c.code as course_code, c.name as course_name, c.color as course_color
     FROM notes n
     LEFT JOIN courses c ON n.course_id = c.id
+    WHERE n.owner_id = ?
     ORDER BY n.updated_at DESC, n.id DESC
-  `).all();
+  `).all(uid);
 
-  const webMessages = (await db.prepare(`
-    SELECT * FROM chat_messages WHERE channel = 'web' ORDER BY id ASC LIMIT 80
-  `).all()).map((m) => ({ ...m, actions_taken: JSON.parse(m.actions_taken || '[]') }));
+  const chat = (channel) => db.prepare(`
+    SELECT * FROM chat_messages WHERE owner_id = ? AND channel = ? ORDER BY id ASC LIMIT 80
+  `).all(uid, channel).map((m) => ({ ...m, actions_taken: JSON.parse(m.actions_taken || '[]') }));
 
-  const whatsappMessages = (await db.prepare(`
-    SELECT * FROM chat_messages WHERE channel = 'whatsapp' ORDER BY id ASC LIMIT 80
-  `).all()).map((m) => ({ ...m, actions_taken: JSON.parse(m.actions_taken || '[]') }));
-
-  const whatsappLogs = await db.prepare(`
-    SELECT * FROM whatsapp_logs ORDER BY id DESC LIMIT 30
-  `).all();
+  const whatsappLogs = db.prepare(`
+    SELECT * FROM whatsapp_logs WHERE owner_id = ? ORDER BY id DESC LIMIT 30
+  `).all(uid);
 
   res.json({
     profile,
@@ -95,226 +153,209 @@ app.get('/api/workspace', async (req, res) => {
     timetable,
     events,
     notes,
-    webMessages,
-    whatsappMessages,
+    webMessages: chat('web'),
+    whatsappMessages: chat('whatsapp'),
     whatsappLogs,
-    attendanceToday: await getAttendanceToday(),
-    marks: await getMarksForStudent(1),
-    materialAlerts: await getMaterialAlerts(7),
-    settings: await getAllSettingsMasked(),
+    settings: getPublicSettings(),
   });
-});
-
-// --- Staff portal (PIN protected) & proactive reminders ---
-app.use('/api/staff', staffRouter);
-app.post('/api/reminders/run', async (_req, res) => {
-  try {
-    res.json({ ok: true, sent: await runExamMaterialReminders(7) });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+}));
 
 // --- Profile ---
-app.put('/api/profile', async (req, res) => {
-  const { name, college, major, semester, whatsapp_number, whatsapp_linked, attendance_target, ai_persona } = req.body || {};
-  const existing = await db.prepare('SELECT * FROM student_profile WHERE id = 1').get();
-  await db.prepare(`
-    UPDATE student_profile
-    SET name = ?, college = ?, major = ?, semester = ?, whatsapp_number = ?, whatsapp_linked = ?, attendance_target = ?, ai_persona = ?
-    WHERE id = 1
-  `).run(
-    name ?? existing.name,
-    college ?? existing.college,
-    major ?? existing.major,
-    semester ?? existing.semester,
-    whatsapp_number ?? existing.whatsapp_number,
-    whatsapp_linked !== undefined ? (whatsapp_linked ? 1 : 0) : existing.whatsapp_linked,
-    Number(attendance_target ?? existing.attendance_target),
-    ai_persona ?? existing.ai_persona
-  );
-  res.json({ ok: true, profile: await db.prepare('SELECT * FROM student_profile WHERE id = 1').get() });
-});
+app.put('/api/profile', safely(async (req, res) => {
+  const profile = updateStudentProfile(owner(req), req.body || {});
+  res.json({ ok: true, profile });
+}));
 
 // --- Courses & Attendance ---
-app.post('/api/courses', async (req, res) => {
-  const { code, name, professor, credits, color, attended_classes, total_classes, grade_points, syllabus_summary } = req.body || {};
-  if (!code || !name) return res.status(400).json({ error: 'code and name are required' });
-  const info = await db.prepare(`
-    INSERT INTO courses (code, name, professor, credits, color, attended_classes, total_classes, grade_points, syllabus_summary)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+app.post('/api/courses', safely(async (req, res) => {
+  const b = req.body || {};
+  const code = cleanText(b.code, 20).toUpperCase();
+  const name = cleanText(b.name, 120);
+  if (!code || !name) throw new HttpError(400, 'Course code and name are required.');
+
+  const attended = Math.max(0, Math.floor(Number(b.attended_classes || 0)));
+  const total = Math.max(0, Math.floor(Number(b.total_classes || 0)));
+  if (!Number.isFinite(attended) || !Number.isFinite(total) || attended > total) {
+    throw new HttpError(400, 'Attended classes cannot be more than total classes.');
+  }
+  const credits = Math.min(10, Math.max(1, Math.floor(Number(b.credits || 3)) || 3));
+  let grade = null;
+  if (b.grade_points !== undefined && b.grade_points !== '' && b.grade_points !== null) {
+    grade = Number(b.grade_points);
+    if (!Number.isFinite(grade) || grade < 0 || grade > 10) throw new HttpError(400, 'Grade points must be between 0 and 10.');
+  }
+
+  const info = db.prepare(`
+    INSERT INTO courses (owner_id, code, name, professor, credits, color, attended_classes, total_classes, grade_points, syllabus_summary)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    String(code).toUpperCase(),
-    name,
-    professor || 'TBA',
-    Number(credits || 3),
-    color || '#4f46e5',
-    Number(attended_classes || 0),
-    Number(total_classes || 0),
-    grade_points !== undefined && grade_points !== '' ? Number(grade_points) : null,
-    syllabus_summary || ''
+    owner(req), code, name, cleanText(b.professor, 80) || 'TBA', credits, cleanColor(b.color),
+    attended, total, grade, cleanText(b.syllabus_summary, 500)
   );
   res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
-});
+}));
 
-app.post('/api/courses/:id/attendance', async (req, res) => {
+app.post('/api/courses/:id/attendance', safely(async (req, res) => {
   const id = Number(req.params.id);
-  const { attended } = req.body || {};
-  const course = await db.prepare('SELECT * FROM courses WHERE id = ?').get(id);
-  if (!course) return res.status(404).json({ error: 'Course not found' });
+  const course = db.prepare('SELECT * FROM courses WHERE id = ? AND owner_id = ?').get(id, owner(req));
+  if (!course) throw new HttpError(404, 'Course not found.');
 
-  const newAttended = course.attended_classes + (attended ? 1 : 0);
+  const newAttended = course.attended_classes + (req.body?.attended ? 1 : 0);
   const newTotal = course.total_classes + 1;
-  await db.prepare('UPDATE courses SET attended_classes = ?, total_classes = ? WHERE id = ?').run(newAttended, newTotal, id);
-  await db.prepare('INSERT INTO attendance_log (course_id, log_date, attended, source) VALUES (?, ?, ?, ?)')
-    .run(id, localISODate(), attended ? 1 : 0, 'web');
+  db.prepare('UPDATE courses SET attended_classes = ?, total_classes = ? WHERE id = ? AND owner_id = ?')
+    .run(newAttended, newTotal, id, owner(req));
   res.json({ ok: true, attended_classes: newAttended, total_classes: newTotal });
-});
+}));
 
-app.delete('/api/courses/:id', async (req, res) => {
-  await db.prepare('DELETE FROM courses WHERE id = ?').run(Number(req.params.id));
+app.delete('/api/courses/:id', safely(async (req, res) => {
+  db.prepare('DELETE FROM courses WHERE id = ? AND owner_id = ?').run(Number(req.params.id), owner(req));
   res.json({ ok: true });
-});
+}));
 
 // --- Assignments & Exams ---
-app.post('/api/assignments', async (req, res) => {
-  const { course_id, title, type, due_date, priority, status, notes } = req.body || {};
-  if (!title || !due_date) return res.status(400).json({ error: 'title and due_date are required' });
-  const info = await db.prepare(`
-    INSERT INTO assignments (course_id, title, type, due_date, priority, status, notes, created_via)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'web')
-  `).run(course_id || null, title, type || 'assignment', due_date, priority || 'medium', status || 'pending', notes || '');
-  res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
-});
+app.post('/api/assignments', safely(async (req, res) => {
+  const b = req.body || {};
+  const title = cleanText(b.title, 200);
+  if (!title) throw new HttpError(400, 'A title is required.', 'title');
+  const dueDate = requireDate(b.due_date);
+  const courseId = checkedCourseId(b.course_id, owner(req));
 
-app.patch('/api/assignments/:id', async (req, res) => {
-  const id = Number(req.params.id);
-  const existing = await db.prepare('SELECT * FROM assignments WHERE id = ?').get(id);
-  if (!existing) return res.status(404).json({ error: 'Assignment not found' });
-  const { status, priority, title, due_date, notes } = req.body || {};
-  await db.prepare(`
-    UPDATE assignments SET status = ?, priority = ?, title = ?, due_date = ?, notes = ? WHERE id = ?
+  const info = db.prepare(`
+    INSERT INTO assignments (owner_id, course_id, title, type, due_date, priority, status, notes, created_via)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'web')
   `).run(
-    status ?? existing.status,
-    priority ?? existing.priority,
-    title ?? existing.title,
-    due_date ?? existing.due_date,
-    notes ?? existing.notes,
-    id
+    owner(req), courseId, title,
+    oneOf(b.type, ASSIGNMENT_TYPES, 'assignment'), dueDate,
+    oneOf(b.priority, PRIORITIES, 'medium'), oneOf(b.status, STATUSES, 'pending'),
+    cleanText(b.notes, 1000)
+  );
+  res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
+}));
+
+app.patch('/api/assignments/:id', safely(async (req, res) => {
+  const id = Number(req.params.id);
+  const existing = db.prepare('SELECT * FROM assignments WHERE id = ? AND owner_id = ?').get(id, owner(req));
+  if (!existing) throw new HttpError(404, 'Assignment not found.');
+  const b = req.body || {};
+  db.prepare(`
+    UPDATE assignments SET status = ?, priority = ?, title = ?, due_date = ?, notes = ? WHERE id = ? AND owner_id = ?
+  `).run(
+    oneOf(b.status, STATUSES, existing.status),
+    oneOf(b.priority, PRIORITIES, existing.priority),
+    b.title !== undefined ? cleanText(b.title, 200) || existing.title : existing.title,
+    b.due_date !== undefined ? requireDate(b.due_date) : existing.due_date,
+    b.notes !== undefined ? cleanText(b.notes, 1000) : existing.notes,
+    id, owner(req)
   );
   res.json({ ok: true });
-});
+}));
 
-app.delete('/api/assignments/:id', async (req, res) => {
-  await db.prepare('DELETE FROM assignments WHERE id = ?').run(Number(req.params.id));
+app.delete('/api/assignments/:id', safely(async (req, res) => {
+  db.prepare('DELETE FROM assignments WHERE id = ? AND owner_id = ?').run(Number(req.params.id), owner(req));
   res.json({ ok: true });
-});
+}));
 
 // --- Timetable ---
-app.post('/api/timetable', async (req, res) => {
-  const { course_id, day_of_week, start_time, end_time, room, session_type } = req.body || {};
-  if (!course_id || !day_of_week || !start_time || !end_time) {
-    return res.status(400).json({ error: 'course_id, day_of_week, start_time, end_time are required' });
+app.post('/api/timetable', safely(async (req, res) => {
+  const b = req.body || {};
+  const courseId = checkedCourseId(b.course_id, owner(req));
+  if (!courseId) throw new HttpError(400, 'Choose a course for this class.', 'course_id');
+  if (!WEEKDAYS.includes(b.day_of_week)) throw new HttpError(400, 'Choose a weekday.', 'day_of_week');
+  if (!isClockTime(b.start_time) || !isClockTime(b.end_time)) {
+    throw new HttpError(400, 'Enter start and end times like 09:30.', 'start_time');
   }
-  const info = await db.prepare(`
-    INSERT INTO timetable (course_id, day_of_week, start_time, end_time, room, session_type)
-    VALUES (?, ?, ?, ?, ?, ?)
-  `).run(Number(course_id), day_of_week, start_time, end_time, room || 'TBA', session_type || 'Lecture');
+  const info = db.prepare(`
+    INSERT INTO timetable (owner_id, course_id, day_of_week, start_time, end_time, room, session_type)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
+  `).run(
+    owner(req), courseId, b.day_of_week, b.start_time, b.end_time,
+    cleanText(b.room, 40) || 'TBA', oneOf(b.session_type, SESSION_TYPES, 'Lecture')
+  );
   res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
-});
+}));
 
-app.delete('/api/timetable/:id', async (req, res) => {
-  await db.prepare('DELETE FROM timetable WHERE id = ?').run(Number(req.params.id));
+app.delete('/api/timetable/:id', safely(async (req, res) => {
+  db.prepare('DELETE FROM timetable WHERE id = ? AND owner_id = ?').run(Number(req.params.id), owner(req));
   res.json({ ok: true });
-});
+}));
 
 // --- Events ---
-app.post('/api/events', async (req, res) => {
-  const { title, category, event_date, event_time, location, rsvp_status, description } = req.body || {};
-  if (!title || !event_date) return res.status(400).json({ error: 'title and event_date are required' });
-  const info = await db.prepare(`
-    INSERT INTO events (title, category, event_date, event_time, location, rsvp_status, description, created_via)
-    VALUES (?, ?, ?, ?, ?, ?, ?, 'web')
-  `).run(title, category || 'club', event_date, event_time || '17:00', location || 'Campus', rsvp_status || 'going', description || '');
+app.post('/api/events', safely(async (req, res) => {
+  const b = req.body || {};
+  const title = cleanText(b.title, 200);
+  if (!title) throw new HttpError(400, 'A title is required.', 'title');
+  const eventDate = requireDate(b.event_date, 'event_date');
+  const time = isClockTime(b.event_time) ? b.event_time : '17:00';
+
+  const info = db.prepare(`
+    INSERT INTO events (owner_id, title, category, event_date, event_time, location, rsvp_status, description, created_via)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'web')
+  `).run(
+    owner(req), title, oneOf(b.category, EVENT_CATEGORIES, 'club'), eventDate, time,
+    cleanText(b.location, 120) || 'Campus', oneOf(b.rsvp_status, RSVP_STATUSES, 'going'), cleanText(b.description, 1000)
+  );
   res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
-});
+}));
 
-app.patch('/api/events/:id', async (req, res) => {
+app.patch('/api/events/:id', safely(async (req, res) => {
   const id = Number(req.params.id);
-  const existing = await db.prepare('SELECT * FROM events WHERE id = ?').get(id);
-  if (!existing) return res.status(404).json({ error: 'Event not found' });
-  await db.prepare('UPDATE events SET rsvp_status = ? WHERE id = ?').run(req.body?.rsvp_status ?? existing.rsvp_status, id);
+  const existing = db.prepare('SELECT * FROM events WHERE id = ? AND owner_id = ?').get(id, owner(req));
+  if (!existing) throw new HttpError(404, 'Event not found.');
+  db.prepare('UPDATE events SET rsvp_status = ? WHERE id = ? AND owner_id = ?')
+    .run(oneOf(req.body?.rsvp_status, RSVP_STATUSES, existing.rsvp_status), id, owner(req));
   res.json({ ok: true });
-});
+}));
 
-app.delete('/api/events/:id', async (req, res) => {
-  await db.prepare('DELETE FROM events WHERE id = ?').run(Number(req.params.id));
+app.delete('/api/events/:id', safely(async (req, res) => {
+  db.prepare('DELETE FROM events WHERE id = ? AND owner_id = ?').run(Number(req.params.id), owner(req));
   res.json({ ok: true });
-});
+}));
 
 // --- Notes ---
-app.post('/api/notes', async (req, res) => {
-  const { course_id, title, content, tags, module } = req.body || {};
-  if (!title || !content) return res.status(400).json({ error: 'title and content are required' });
+app.post('/api/notes', safely(async (req, res) => {
+  const b = req.body || {};
+  const title = cleanText(b.title, 200);
+  const content = String(b.content ?? '').trim().slice(0, 20000);
+  if (!title || !content) throw new HttpError(400, 'A title and some content are required.');
+  const courseId = checkedCourseId(b.course_id, owner(req));
   const summary = content.length > 140 ? `${content.slice(0, 137)}...` : content;
-  const info = await db.prepare(`
-    INSERT INTO notes (course_id, title, content, tags, ai_summary, created_via, module)
-    VALUES (?, ?, ?, ?, ?, 'web', ?)
-  `).run(course_id || null, title, content, tags || '', summary, Number(module) > 0 ? Number(module) : null);
+
+  const info = db.prepare(`
+    INSERT INTO notes (owner_id, course_id, title, content, tags, ai_summary, created_via)
+    VALUES (?, ?, ?, ?, ?, ?, 'web')
+  `).run(owner(req), courseId, title, content, cleanText(b.tags, 200), summary);
   res.status(201).json({ ok: true, id: Number(info.lastInsertRowid) });
-});
+}));
 
-app.delete('/api/notes/:id', async (req, res) => {
-  await db.prepare('DELETE FROM notes WHERE id = ?').run(Number(req.params.id));
+app.delete('/api/notes/:id', safely(async (req, res) => {
+  db.prepare('DELETE FROM notes WHERE id = ? AND owner_id = ?').run(Number(req.params.id), owner(req));
   res.json({ ok: true });
+}));
+
+// --- Chanakya assistant (each call can cost money, so it is rate limited per student) ---
+const aiLimit = rateLimit({
+  windowMs: 60 * 1000, max: 20, keyFn: (req) => `ai:${req.user.id}`,
+  message: 'You are asking very quickly. Wait a minute and try again.',
 });
 
-// --- Unified StudyMate AI Endpoint ---
-app.post('/api/ai/chat', async (req, res) => {
-  try {
-    const { message, channel = 'web' } = req.body || {};
-    if (!message || !String(message).trim()) {
-      return res.status(400).json({ error: 'message is required' });
-    }
-    const result = await runStudyMateAI({ message: String(message).trim(), channel });
-    res.json({ ok: true, ...result });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
+app.post('/api/ai/chat', aiLimit, safely(async (req, res) => {
+  const message = String(req.body?.message ?? '').trim().slice(0, 2000);
+  if (!message) throw new HttpError(400, 'message is required');
+  const result = await runChanakyaAI({ userId: owner(req), message, channel: 'web' });
+  res.json({ ok: true, ...result });
+}));
 
-// --- WhatsApp Webhooks & Simulator ---
-app.get('/api/whatsapp/webhook', verifyMetaWebhook);
-app.post('/api/whatsapp/webhook', handleMetaWebhook);
-app.post('/api/whatsapp/twilio', handleTwilioWebhook);
-app.post('/api/whatsapp/simulate', handleWhatsAppSimulate);
+// --- WhatsApp phone simulator (acts as the logged-in student) ---
+app.post('/api/whatsapp/simulate', aiLimit, handleWhatsAppSimulate);
 
-// --- Settings & Demo Reset ---
-app.put('/api/settings', async (req, res) => {
-  const allowed = [
-    'AI_PROVIDER',
-    'GEMINI_API_KEY',
-    'OPENAI_API_KEY',
-    'OPENAI_BASE_URL',
-    'AI_MODEL',
-    'WHATSAPP_VERIFY_TOKEN',
-    'WHATSAPP_ACCESS_TOKEN',
-    'WHATSAPP_PHONE_NUMBER_ID',
-    'WHATSAPP_BUSINESS_NUMBER',
-  ];
-  const body = req.body || {};
-  for (const key of allowed) {
-    if (body[key] !== undefined && body[key] !== '') {
-      await setSetting(key, body[key]);
-    }
-  }
-  res.json({ ok: true, settings: await getAllSettingsMasked() });
-});
-
-app.post('/api/reset-demo', async (_req, res) => {
-  await seedInitialData(true);
+// --- Example data for an empty account ---
+app.post('/api/sample-data', safely(async (req, res) => {
+  const { seeded } = seedSampleData(owner(req));
+  if (!seeded) throw new HttpError(409, 'Sample data can only be added to an empty account.');
   res.json({ ok: true });
-});
+}));
+
+app.use('/api', (_req, res) => res.status(404).json({ error: 'Not found' }));
 
 // Serve production Vite build if available
 const distDir = path.resolve(process.cwd(), 'dist');
@@ -326,9 +367,17 @@ if (fs.existsSync(distDir)) {
   });
 }
 
+// Last resort: malformed JSON, oversized bodies and similar problems get a JSON answer, not an HTML page.
+app.use((err, _req, res, next) => {
+  if (res.headersSent) return next(err);
+  const status = Number(err.status || err.statusCode) || 500;
+  if (status >= 500) console.error('[api] unhandled error:', err);
+  const message = status === 413 ? 'That request is too large.' : status < 500 ? 'That request could not be understood.' : 'Something went wrong on our side. Please try again.';
+  return res.status(status).json({ error: message });
+});
+
 if (process.argv[1] && path.resolve(process.argv[1]) === path.resolve(import.meta.filename)) {
   app.listen(PORT, () => {
-    console.log(`StudyMate.ai API & WhatsApp Webhook server running on http://localhost:${PORT}`);
-    startReminderScheduler();
+    console.log(`Chanakya server running on http://localhost:${PORT}`);
   });
 }

@@ -1,110 +1,116 @@
 import crypto from 'node:crypto';
-import express from 'express';
+import { promisify } from 'node:util';
 import { db } from './db.js';
 
-await db.exec(`
-  CREATE TABLE IF NOT EXISTS users (
-    id INTEGER PRIMARY KEY AUTOINCREMENT,
-    role TEXT NOT NULL CHECK (role IN ('student','staff')),
-    email TEXT NOT NULL UNIQUE,
-    password_hash TEXT NOT NULL,
-    name TEXT NOT NULL,
-    phone TEXT NOT NULL DEFAULT '',
-    college TEXT NOT NULL,
-    details TEXT NOT NULL DEFAULT '{}',
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-  CREATE TABLE IF NOT EXISTS sessions (
-    token TEXT PRIMARY KEY,
-    user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    created_at TEXT NOT NULL DEFAULT (datetime('now'))
-  );
-`);
+const scrypt = promisify(crypto.scrypt);
+const SCRYPT = { N: 16384, r: 8, p: 1, keylen: 64, maxmem: 64 * 1024 * 1024 };
+const SESSION_DAYS = 30;
 
-const hashPw = (pw, salt = crypto.randomBytes(16).toString('hex')) =>
-  `${salt}:${crypto.scryptSync(pw, salt, 64).toString('hex')}`;
-function checkPw(pw, stored) {
-  const [salt, hash] = stored.split(':');
-  const a = Buffer.from(hash, 'hex');
-  const b = crypto.scryptSync(pw, salt, 64);
-  return a.length === b.length && crypto.timingSafeEqual(a, b);
+// ---- Passwords: salted scrypt, never stored in plain text ----
+
+export async function hashPassword(password) {
+  const salt = crypto.randomBytes(16);
+  const key = await scrypt(password, salt, SCRYPT.keylen, {
+    N: SCRYPT.N, r: SCRYPT.r, p: SCRYPT.p, maxmem: SCRYPT.maxmem,
+  });
+  return `scrypt$${SCRYPT.N}$${SCRYPT.r}$${SCRYPT.p}$${salt.toString('base64')}$${key.toString('base64')}`;
 }
 
-const publicUser = (u) => ({ id: u.id, role: u.role, email: u.email, name: u.name, phone: u.phone, college: u.college, details: JSON.parse(u.details || '{}') });
+export async function verifyPassword(password, stored) {
+  const parts = String(stored || '').split('$');
+  if (parts.length !== 6 || parts[0] !== 'scrypt') return false;
+  const [, n, r, p, saltB64, keyB64] = parts;
+  const salt = Buffer.from(saltB64, 'base64');
+  const expected = Buffer.from(keyB64, 'base64');
+  const key = await scrypt(String(password), salt, expected.length, {
+    N: Number(n), r: Number(r), p: Number(p), maxmem: SCRYPT.maxmem,
+  });
+  return key.length === expected.length && crypto.timingSafeEqual(key, expected);
+}
 
-export async function getUserFromReq(req) {
-  const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
+// Used when the email is unknown, so "wrong email" and "wrong password" take the same time.
+let dummyHashPromise = null;
+export async function burnPasswordCheck(password) {
+  dummyHashPromise ??= hashPassword('chanakya-dummy-password');
+  await verifyPassword(password, await dummyHashPromise);
+}
+
+// ---- Sessions: random token in the browser, only its SHA-256 hash in the database ----
+
+const sha256 = (value) => crypto.createHash('sha256').update(value).digest('hex');
+
+export function createSession(userId) {
+  const token = crypto.randomBytes(32).toString('base64url');
+  const expiresAt = new Date(Date.now() + SESSION_DAYS * 24 * 60 * 60 * 1000).toISOString();
+  db.prepare('INSERT INTO sessions (user_id, token_hash, expires_at) VALUES (?, ?, ?)')
+    .run(userId, sha256(token), expiresAt);
+  return { token, expiresAt };
+}
+
+export function getUserByToken(token) {
   if (!token) return null;
-  return await db.prepare('SELECT u.* FROM sessions s JOIN users u ON u.id = s.user_id WHERE s.token = ?').get(token) || null;
+  return db.prepare(`
+    SELECT u.id, u.role, u.email, u.full_name, u.phone, u.college_id, u.trial_ends_at
+    FROM sessions s
+    JOIN users u ON u.id = s.user_id
+    WHERE s.token_hash = ? AND s.expires_at > ?
+  `).get(sha256(token), new Date().toISOString()) || null;
 }
 
-// Gate for every /api route except health, auth and WhatsApp webhooks
-export async function requireLogin(req, res, next) {
-  if (process.env.AUTH_DISABLED === '1') return next();
-  if (req.path === '/health' || req.path.startsWith('/auth/') || req.path.startsWith('/whatsapp/')) return next();
-  const user = await getUserFromReq(req);
-  if (!user) {
-    if (req.path.startsWith('/staff/')) return next(); // staff router also accepts the legacy PIN
-    return res.status(401).json({ error: 'Please log in' });
-  }
+export function deleteSession(token) {
+  if (token) db.prepare('DELETE FROM sessions WHERE token_hash = ?').run(sha256(token));
+}
+
+export function purgeExpiredSessions() {
+  db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(new Date().toISOString());
+}
+
+// ---- Express middleware ----
+
+export function readBearerToken(req) {
+  const header = req.headers?.authorization || '';
+  const match = header.match(/^Bearer\s+(.+)$/i);
+  return match ? match[1].trim() : '';
+}
+
+export function requireAuth(req, res, next) {
+  const token = readBearerToken(req);
+  const user = getUserByToken(token);
+  if (!user) return res.status(401).json({ error: 'Please log in to continue.' });
   req.user = user;
-  next();
+  req.token = token;
+  return next();
 }
 
-const clean = (v, max = 120) => String(v ?? '').trim().slice(0, max);
-const REQUIRED = {
-  student: ['college', 'roll_no', 'department', 'semester'],
-  staff: ['college', 'employee_id', 'department', 'subjects', 'semesters'],
-};
+export function requireRole(role) {
+  return (req, res, next) => {
+    if (req.user?.role !== role) {
+      return res.status(403).json({ error: `This page is only for ${role} accounts.` });
+    }
+    return next();
+  };
+}
 
-export const authRouter = express.Router();
+// ---- Simple in-memory rate limiter (resets when the server restarts) ----
 
-authRouter.post('/signup', async (req, res) => {
-  const b = req.body || {};
-  const role = b.role === 'staff' ? 'staff' : 'student';
-  const email = clean(b.email).toLowerCase();
-  const name = clean(b.name);
-  if (!name || !/^\S+@\S+\.\S+$/.test(email)) return res.status(400).json({ error: 'Enter your name and a valid email.' });
-  if (String(b.password || '').length < 6) return res.status(400).json({ error: 'Password must be at least 6 characters.' });
-
-  const details = {};
-  if (role === 'student') {
-    Object.assign(details, { roll_no: clean(b.roll_no, 40), department: clean(b.department), semester: clean(b.semester, 20), year: clean(b.year, 20) });
-  } else {
-    const subjects = (Array.isArray(b.subjects) ? b.subjects : String(b.subjects || '').split(',')).map((s) => clean(s, 80)).filter(Boolean);
-    const semesters = (Array.isArray(b.semesters) ? b.semesters : []).map((s) => clean(s, 10)).filter(Boolean);
-    Object.assign(details, { employee_id: clean(b.employee_id, 40), department: clean(b.department), designation: clean(b.designation), subjects, semesters });
-  }
-  const college = clean(b.college);
-  const missing = REQUIRED[role].filter((k) => k === 'college' ? !college : !(Array.isArray(details[k]) ? details[k].length : details[k]));
-  if (missing.length) return res.status(400).json({ error: `Please fill in: ${missing.join(', ').replace(/_/g, ' ')}.` });
-
-  if (await db.prepare('SELECT id FROM users WHERE email = ?').get(email)) return res.status(409).json({ error: 'An account with this email already exists.' });
-  const info = await db.prepare('INSERT INTO users (role, email, password_hash, name, phone, college, details) VALUES (?,?,?,?,?,?,?)')
-    .run(role, email, hashPw(String(b.password)), name, clean(b.phone, 30), college, JSON.stringify(details));
-  const token = crypto.randomBytes(32).toString('hex');
-  await db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, Number(info.lastInsertRowid));
-  res.status(201).json({ token, user: publicUser(await db.prepare('SELECT * FROM users WHERE id = ?').get(Number(info.lastInsertRowid))) });
-});
-
-authRouter.post('/login', async (req, res) => {
-  const { email, password, role } = req.body || {};
-  const user = await db.prepare('SELECT * FROM users WHERE email = ?').get(clean(email).toLowerCase());
-  if (!user || !checkPw(String(password || ''), user.password_hash)) return res.status(401).json({ error: 'Incorrect email or password.' });
-  if (role && role !== user.role) return res.status(403).json({ error: `This account is a ${user.role} account. Switch to the ${user.role} tab.` });
-  const token = crypto.randomBytes(32).toString('hex');
-  await db.prepare('INSERT INTO sessions (token, user_id) VALUES (?, ?)').run(token, user.id);
-  res.json({ token, user: publicUser(user) });
-});
-
-authRouter.get('/me', async (req, res) => {
-  const user = await getUserFromReq(req);
-  if (!user) return res.status(401).json({ error: 'Not logged in' });
-  res.json({ user: publicUser(user) });
-});
-
-authRouter.post('/logout', async (req, res) => {
-  const token = (req.get('authorization') || '').replace(/^Bearer\s+/i, '');
-  if (token) await db.prepare('DELETE FROM sessions WHERE token = ?').run(token);
-  res.json({ ok: true });
-});
+export function rateLimit({ windowMs, max, keyFn, message }) {
+  const hits = new Map();
+  return (req, res, next) => {
+    const now = Date.now();
+    if (hits.size > 5000) {
+      for (const [k, v] of hits) if (v.resetAt <= now) hits.delete(k);
+    }
+    const key = keyFn(req);
+    let entry = hits.get(key);
+    if (!entry || entry.resetAt <= now) {
+      entry = { count: 0, resetAt: now + windowMs };
+      hits.set(key, entry);
+    }
+    entry.count += 1;
+    if (entry.count > max) {
+      res.set('Retry-After', String(Math.ceil((entry.resetAt - now) / 1000)));
+      return res.status(429).json({ error: message || 'Too many attempts. Please wait a few minutes and try again.' });
+    }
+    return next();
+  };
+}

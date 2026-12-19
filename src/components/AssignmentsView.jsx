@@ -58,7 +58,7 @@ export default function AssignmentsView({ workspace, onRefresh }) {
         <div>
           <h1 className="text-xl font-bold text-slate-900">Assignments, Labs &amp; Exams</h1>
           <p className="text-sm text-slate-500">
-            Keep track of every college deadline. Ask StudyMate AI in chat or WhatsApp to add or complete tasks.
+            Keep track of every college deadline. Ask Chanakya in chat or WhatsApp to add or complete tasks.
           </p>
         </div>
         <button
@@ -205,16 +205,6 @@ export default function AssignmentsView({ workspace, onRefresh }) {
                         via WhatsApp
                       </span>
                     )}
-                    {task.created_via === 'staff' && (
-                      <span className="rounded-full bg-amber-50 px-2 py-0.5 text-[11px] font-semibold text-amber-700">
-                        from staff
-                      </span>
-                    )}
-                    {(workspace.marks || []).filter((m) => m.assignment_id === task.id).map((m) => (
-                      <span key={m.id} className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-bold text-white">
-                        Marks {m.marks_obtained}/{m.max_marks}
-                      </span>
-                    ))}
                     {task.created_via === 'ai' && (
                       <span className="rounded-full bg-indigo-50 px-2 py-0.5 text-[11px] font-semibold text-indigo-700">
                         via AI

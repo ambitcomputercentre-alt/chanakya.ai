@@ -1,8 +1,8 @@
-import { db, localISODate } from './db.js';
-import { buildQuestionBank, formatQuestionBank, parseModuleRange, detectModule } from './question-bank.js';
+import { db } from './db.js';
+import { getStudentProfile } from './accounts.js';
 
 const DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-export const FULL_DAY_MAP = {
+const FULL_DAY_MAP = {
   sun: 'Sun', sunday: 'Sun',
   mon: 'Mon', monday: 'Mon',
   tue: 'Tue', tuesday: 'Tue', tues: 'Tue',
@@ -35,21 +35,21 @@ export function resolveNaturalDate(raw) {
   if (!raw) {
     const d = new Date();
     d.setDate(d.getDate() + 2);
-    return localISODate(d);
+    return d.toISOString().slice(0, 10);
   }
   const s = String(raw).trim().toLowerCase();
   if (/^\d{4}-\d{2}-\d{2}$/.test(s)) return s;
 
   const now = new Date();
-  if (s === 'today') return localISODate(now);
+  if (s === 'today') return now.toISOString().slice(0, 10);
   if (s === 'tomorrow' || s === 'tmrw') {
     now.setDate(now.getDate() + 1);
-    return localISODate(now);
+    return now.toISOString().slice(0, 10);
   }
   const inDaysMatch = s.match(/in\s+(\d+)\s+days?/);
   if (inDaysMatch) {
     now.setDate(now.getDate() + Number(inDaysMatch[1]));
-    return localISODate(now);
+    return now.toISOString().slice(0, 10);
   }
 
   for (const [key, dayShort] of Object.entries(FULL_DAY_MAP)) {
@@ -58,7 +58,7 @@ export function resolveNaturalDate(raw) {
       let diff = (targetIdx - now.getDay() + 7) % 7;
       if (diff === 0 || s.includes('next')) diff += 7;
       now.setDate(now.getDate() + diff);
-      return localISODate(now);
+      return now.toISOString().slice(0, 10);
     }
   }
 
@@ -66,17 +66,17 @@ export function resolveNaturalDate(raw) {
   if (!Number.isNaN(parsed)) {
     const d = new Date(parsed);
     if (d.getFullYear() < 2020) d.setFullYear(now.getFullYear());
-    return localISODate(d);
+    return d.toISOString().slice(0, 10);
   }
 
   now.setDate(now.getDate() + 3);
-  return localISODate(now);
+  return now.toISOString().slice(0, 10);
 }
 
-export async function findCourseByQuery(query) {
-  if (!query) return null;
+export function findCourseByQuery(query, userId) {
+  if (!query || !userId) return null;
   const q = String(query).trim().toLowerCase();
-  const courses = await db.prepare('SELECT * FROM courses').all();
+  const courses = db.prepare('SELECT * FROM courses WHERE owner_id = ?').all(userId);
   if (!courses.length) return null;
 
   // 1. Exact code or exact name
@@ -128,54 +128,6 @@ export function computeAttendanceStats(attended, total, targetPercent = 75) {
 
   const status = pct >= targetPercent ? (canSkip === 0 ? 'borderline' : 'safe') : 'low';
   return { percentage: pct, canSkip, classesNeeded, status };
-}
-
-/**
- * Exams due within `days` whose course has no study material (notes) saved.
- * This is what triggers "you don't have notes for X — send them and I'll arrange a question bank".
- */
-export async function getMaterialAlerts(days = 7) {
-  const today = localISODate();
-  const end = new Date();
-  end.setDate(end.getDate() + days);
-  const exams = await db.prepare(`
-    SELECT a.id, a.title, a.due_date, a.course_id, c.code AS course_code, c.name AS course_name
-    FROM assignments a
-    JOIN courses c ON a.course_id = c.id
-    WHERE a.type = 'exam' AND a.status != 'completed' AND a.due_date >= ? AND a.due_date <= ?
-    ORDER BY a.due_date ASC
-  `).all(today, localISODate(end));
-
-  const alerts = [];
-  for (const e of exams) {
-    const noteCount = (await db.prepare('SELECT COUNT(*) AS n FROM notes WHERE course_id = ?').get(e.course_id)).n;
-    if (noteCount === 0) {
-      const daysLeft = Math.round((new Date(e.due_date) - new Date(today)) / 86400000);
-      alerts.push({ ...e, daysLeft });
-    }
-  }
-  return alerts;
-}
-
-export async function getAttendanceToday() {
-  return await db.prepare(`
-    SELECT l.course_id, l.attended, l.source, l.created_at, c.code AS course_code, c.name AS course_name
-    FROM attendance_log l
-    JOIN courses c ON l.course_id = c.id
-    WHERE l.log_date = ?
-    ORDER BY l.id ASC
-  `).all(localISODate());
-}
-
-export async function getMarksForStudent(studentId = 1) {
-  return await db.prepare(`
-    SELECT m.*, a.title, a.type, a.course_id, c.code AS course_code, c.name AS course_name, c.color AS course_color
-    FROM marks m
-    JOIN assignments a ON m.assignment_id = a.id
-    LEFT JOIN courses c ON a.course_id = c.id
-    WHERE m.student_id = ?
-    ORDER BY m.graded_at DESC, m.id DESC
-  `).all(studentId);
 }
 
 export const TOOL_DECLARATIONS = [
@@ -325,7 +277,6 @@ export const TOOL_DECLARATIONS = [
         content: { type: 'string' },
         course_query: { type: 'string' },
         tags: { type: 'string' },
-        module: { type: 'number', description: 'Syllabus module/unit number this material belongs to (1-5)' },
       },
       required: ['title', 'content'],
     },
@@ -346,78 +297,51 @@ export const TOOL_DECLARATIONS = [
     description: 'Calculate current estimated GPA/CGPA across enrolled courses.',
     parameters: { type: 'object', properties: {}, required: [] },
   },
-  {
-    name: 'check_exam_readiness',
-    description: 'Check upcoming exams (default next 7 days) and report which subjects have NO saved study material. If any are missing, tell the student plainly and ask them to send the notes/material.',
-    parameters: {
-      type: 'object',
-      properties: { days: { type: 'number', description: 'Look-ahead window in days (default 7)' } },
-      required: [],
-    },
-  },
-  {
-    name: 'generate_question_bank',
-    description: 'Analyse the student\'s saved study material for a course, module by module, and produce an exam question bank. Returns the raw module material in data.modules[].raw and a draft in data.bank; write the final bank grouped by module with 2/5/10 mark questions. If no material exists, ask the student to send it.',
-    parameters: {
-      type: 'object',
-      properties: {
-        course_query: { type: 'string', description: 'Course name, code or abbreviation like DSA' },
-        modules: { type: 'string', description: 'Module range such as "1-5", "2,3" or "all"' },
-      },
-      required: ['course_query'],
-    },
-  },
-  {
-    name: 'list_marks',
-    description: 'List marks the staff has uploaded for the student, optionally for one course.',
-    parameters: {
-      type: 'object',
-      properties: { course_query: { type: 'string', description: 'Optional course filter' } },
-      required: [],
-    },
-  },
 ];
 
-export async function executeTool(name, args = {}, context = { channel: 'web' }) {
+export function executeTool(name, args = {}, context = { channel: 'web' }) {
+  const uid = context.userId;
+  if (!uid) return { ok: false, error: 'No signed-in student for this request.' };
   const source = context.channel === 'whatsapp' ? 'whatsapp' : 'ai';
-  const profile = await db.prepare('SELECT * FROM student_profile WHERE id = 1').get();
-  const targetPct = profile?.attendance_target ?? 75;
+  const profile = getStudentProfile(uid);
+  if (!profile) return { ok: false, error: 'This account has no student profile.' };
+  const targetPct = profile.attendance_target ?? 75;
 
   switch (name) {
     case 'get_student_overview': {
       const todayDay = getTodayDayName(0);
-      const todayClasses = await db.prepare(`
+      const todayClasses = db.prepare(`
         SELECT t.*, c.code, c.name as course_name
         FROM timetable t
         JOIN courses c ON t.course_id = c.id
-        WHERE t.day_of_week = ?
+        WHERE t.owner_id = ? AND t.day_of_week = ?
         ORDER BY t.start_time ASC
-      `).all(todayDay);
+      `).all(uid, todayDay);
 
-      const pendingAssignments = await db.prepare(`
+      const pendingAssignments = db.prepare(`
         SELECT a.*, c.code as course_code, c.name as course_name
         FROM assignments a
         LEFT JOIN courses c ON a.course_id = c.id
-        WHERE a.status != 'completed'
+        WHERE a.owner_id = ? AND a.status != 'completed'
         ORDER BY a.due_date ASC
-      `).all();
+      `).all(uid);
 
-      const courses = (await db.prepare('SELECT * FROM courses').all()).map((c) => ({
+      const courses = db.prepare('SELECT * FROM courses WHERE owner_id = ?').all(uid).map((c) => ({
         ...c,
         ...computeAttendanceStats(c.attended_classes, c.total_classes, targetPct),
       }));
       const lowAttendance = courses.filter((c) => c.percentage < targetPct);
-      const events = await db.prepare('SELECT * FROM events ORDER BY event_date ASC LIMIT 5').all();
+      const events = db.prepare('SELECT * FROM events WHERE owner_id = ? ORDER BY event_date ASC LIMIT 5').all(uid);
 
       return {
         ok: true,
         summary: `Overview fetched (${todayClasses.length} classes today, ${pendingAssignments.length} pending tasks)`,
-        data: { profile, todayDay, todayClasses, pendingAssignments, lowAttendance, courses, events, materialAlerts: await getMaterialAlerts(7) },
+        data: { profile, todayDay, todayClasses, pendingAssignments, lowAttendance, courses, events },
       };
     }
 
     case 'list_courses': {
-      const courses = (await db.prepare('SELECT * FROM courses ORDER BY code ASC').all()).map((c) => ({
+      const courses = db.prepare('SELECT * FROM courses WHERE owner_id = ? ORDER BY code ASC').all(uid).map((c) => ({
         ...c,
         ...computeAttendanceStats(c.attended_classes, c.total_classes, targetPct),
       }));
@@ -432,10 +356,10 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
       const code = (args.code || `CS${Math.floor(310 + Math.random() * 80)}`).toUpperCase();
       const colors = ['#4f46e5', '#0ea5e9', '#10b981', '#f59e0b', '#ec4899', '#8b5cf6'];
       const color = colors[Math.floor(Math.random() * colors.length)];
-      const info = await db.prepare(`
-        INSERT INTO courses (code, name, professor, credits, color, attended_classes, total_classes, syllabus_summary)
-        VALUES (?, ?, ?, ?, ?, 0, 0, ?)
-      `).run(code, args.name, args.professor || 'TBA', Number(args.credits) || 3, color, args.syllabus_summary || '');
+      const info = db.prepare(`
+        INSERT INTO courses (owner_id, code, name, professor, credits, color, attended_classes, total_classes, syllabus_summary)
+        VALUES (?, ?, ?, ?, ?, ?, 0, 0, ?)
+      `).run(uid, code, args.name, args.professor || 'TBA', Number(args.credits) || 3, color, args.syllabus_summary || '');
       return {
         ok: true,
         summary: `Added course ${code} — ${args.name}`,
@@ -445,41 +369,20 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
     }
 
     case 'mark_attendance': {
-      const course = await findCourseByQuery(args.course_query);
+      const course = findCourseByQuery(args.course_query, uid);
       if (!course) {
-        return { ok: false, error: `Could not find a course matching \"${args.course_query}\".` };
+        return { ok: false, error: `Could not find a course matching "${args.course_query}".` };
       }
       const count = Math.max(1, Number(args.count) || 1);
-      const attended = Boolean(args.attended);
-      const today = localISODate();
-
-      // Guard against double-counting: a student texting "attended DSA" twice for a one-slot day
-      if (count === 1) {
-        const slotsToday = (await db.prepare('SELECT COUNT(*) AS n FROM timetable WHERE course_id = ? AND day_of_week = ?')
-          .get(course.id, getTodayDayName(0))).n;
-        const loggedToday = (await db.prepare('SELECT COUNT(*) AS n FROM attendance_log WHERE course_id = ? AND log_date = ?')
-          .get(course.id, today)).n;
-        if (loggedToday >= Math.max(1, slotsToday)) {
-          const stats = computeAttendanceStats(course.attended_classes, course.total_classes, targetPct);
-          return {
-            ok: true,
-            alreadyLogged: true,
-            summary: `${course.code} attendance for today was already recorded`,
-            data: { course: course.name, code: course.code, attended: course.attended_classes, total: course.total_classes, alreadyLogged: true, ...stats },
-          };
-        }
-      }
-
-      const newAttended = course.attended_classes + (attended ? count : 0);
+      const attendedInc = args.attended ? count : 0;
+      const newAttended = course.attended_classes + attendedInc;
       const newTotal = course.total_classes + count;
-      await db.prepare('UPDATE courses SET attended_classes = ?, total_classes = ? WHERE id = ?')
-        .run(newAttended, newTotal, course.id);
 
-      const logStmt = db.prepare('INSERT INTO attendance_log (course_id, log_date, attended, source) VALUES (?, ?, ?, ?)');
-      for (let i = 0; i < count; i++) await logStmt.run(course.id, today, attended ? 1 : 0, source);
+      db.prepare('UPDATE courses SET attended_classes = ?, total_classes = ? WHERE id = ? AND owner_id = ?')
+        .run(newAttended, newTotal, course.id, uid);
 
       const stats = computeAttendanceStats(newAttended, newTotal, targetPct);
-      const verb = attended ? 'Attended' : 'Missed';
+      const verb = args.attended ? 'Attended' : 'Missed';
       return {
         ok: true,
         summary: `${verb} ${count} ${course.code} class(es) -> ${stats.percentage}% (${newAttended}/${newTotal})`,
@@ -493,22 +396,22 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
         SELECT a.*, c.code as course_code, c.name as course_name
         FROM assignments a
         LEFT JOIN courses c ON a.course_id = c.id
-        WHERE 1=1
+        WHERE a.owner_id = ?
       `;
-      const params = [];
+      const params = [uid];
       if (args.status && args.status !== 'all') {
         sql += ' AND a.status = ?';
         params.push(args.status);
       }
       if (args.course_query) {
-        const course = await findCourseByQuery(args.course_query);
+        const course = findCourseByQuery(args.course_query, uid);
         if (course) {
           sql += ' AND a.course_id = ?';
           params.push(course.id);
         }
       }
       sql += ' ORDER BY a.due_date ASC';
-      const items = await db.prepare(sql).all(...params);
+      const items = db.prepare(sql).all(...params);
       return {
         ok: true,
         summary: `Found ${items.length} assignment(s)`,
@@ -517,15 +420,15 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
     }
 
     case 'add_assignment': {
-      const course = args.course_query ? await findCourseByQuery(args.course_query) : null;
+      const course = args.course_query ? findCourseByQuery(args.course_query, uid) : null;
       const dueDate = resolveNaturalDate(args.due_date);
       const type = ['assignment', 'exam', 'project', 'lab'].includes(args.type) ? args.type : 'assignment';
       const priority = ['high', 'medium', 'low'].includes(args.priority) ? args.priority : 'medium';
 
-      const info = await db.prepare(`
-        INSERT INTO assignments (course_id, title, type, due_date, priority, status, notes, created_via)
-        VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
-      `).run(course?.id ?? null, args.title, type, dueDate, priority, args.notes || '', source);
+      const info = db.prepare(`
+        INSERT INTO assignments (owner_id, course_id, title, type, due_date, priority, status, notes, created_via)
+        VALUES (?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+      `).run(uid, course?.id ?? null, args.title, type, dueDate, priority, args.notes || '', source);
 
       return {
         ok: true,
@@ -547,23 +450,23 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
       const q = String(args.query || '').trim();
       let row = null;
       if (/^\d+$/.test(q)) {
-        row = await db.prepare('SELECT * FROM assignments WHERE id = ?').get(Number(q));
+        row = db.prepare('SELECT * FROM assignments WHERE id = ? AND owner_id = ?').get(Number(q), uid);
       }
       if (!row) {
-        row = await db.prepare('SELECT * FROM assignments WHERE lower(title) LIKE ? ORDER BY id DESC LIMIT 1')
-          .get(`%${q.toLowerCase()}%`);
+        row = db.prepare('SELECT * FROM assignments WHERE owner_id = ? AND lower(title) LIKE ? ORDER BY id DESC LIMIT 1')
+          .get(uid, `%${q.toLowerCase()}%`);
       }
       if (!row) {
-        const course = await findCourseByQuery(q);
+        const course = findCourseByQuery(q, uid);
         if (course) {
-          row = await db.prepare("SELECT * FROM assignments WHERE course_id = ? AND status != 'completed' ORDER BY due_date ASC LIMIT 1")
-            .get(course.id);
+          row = db.prepare("SELECT * FROM assignments WHERE owner_id = ? AND course_id = ? AND status != 'completed' ORDER BY due_date ASC LIMIT 1")
+            .get(uid, course.id);
         }
       }
       if (!row) {
         return { ok: false, error: `No assignment matching "${q}" was found.` };
       }
-      await db.prepare('UPDATE assignments SET status = ? WHERE id = ?').run(args.status, row.id);
+      db.prepare('UPDATE assignments SET status = ? WHERE id = ? AND owner_id = ?').run(args.status, row.id, uid);
       return {
         ok: true,
         summary: `Updated "${row.title}" to ${args.status}`,
@@ -581,23 +484,24 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
 
       let rows;
       if (filterDay && rawDay !== 'all') {
-        rows = await db.prepare(`
+        rows = db.prepare(`
           SELECT t.*, c.code, c.name as course_name, c.color
           FROM timetable t
           JOIN courses c ON t.course_id = c.id
-          WHERE t.day_of_week = ?
+          WHERE t.owner_id = ? AND t.day_of_week = ?
           ORDER BY t.start_time ASC
-        `).all(filterDay);
+        `).all(uid, filterDay);
       } else {
-        rows = await db.prepare(`
+        rows = db.prepare(`
           SELECT t.*, c.code, c.name as course_name, c.color
           FROM timetable t
           JOIN courses c ON t.course_id = c.id
+          WHERE t.owner_id = ?
           ORDER BY CASE t.day_of_week
             WHEN 'Mon' THEN 1 WHEN 'Tue' THEN 2 WHEN 'Wed' THEN 3
             WHEN 'Thu' THEN 4 WHEN 'Fri' THEN 5 WHEN 'Sat' THEN 6 ELSE 7 END,
             t.start_time ASC
-        `).all();
+        `).all(uid);
       }
       return {
         ok: true,
@@ -607,15 +511,15 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
     }
 
     case 'add_timetable_slot': {
-      const course = await findCourseByQuery(args.course_query);
+      const course = findCourseByQuery(args.course_query, uid);
       if (!course) return { ok: false, error: `Course "${args.course_query}" not found.` };
       const day = FULL_DAY_MAP[String(args.day_of_week).toLowerCase()] || 'Mon';
       const start = args.start_time || '10:00';
       const end = args.end_time || `${String(Number(start.split(':')[0]) + 1).padStart(2, '0')}:${start.split(':')[1] || '00'}`;
-      const info = await db.prepare(`
-        INSERT INTO timetable (course_id, day_of_week, start_time, end_time, room, session_type)
-        VALUES (?, ?, ?, ?, ?, ?)
-      `).run(course.id, day, start, end, args.room || 'TBA', args.session_type || 'Lecture');
+      const info = db.prepare(`
+        INSERT INTO timetable (owner_id, course_id, day_of_week, start_time, end_time, room, session_type)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(uid, course.id, day, start, end, args.room || 'TBA', args.session_type || 'Lecture');
       return {
         ok: true,
         summary: `Added ${course.code} on ${day} at ${start}`,
@@ -625,7 +529,7 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
     }
 
     case 'list_events': {
-      const events = await db.prepare('SELECT * FROM events ORDER BY event_date ASC').all();
+      const events = db.prepare('SELECT * FROM events WHERE owner_id = ? ORDER BY event_date ASC').all(uid);
       return { ok: true, summary: `Found ${events.length} campus event(s)`, data: events };
     }
 
@@ -634,10 +538,10 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
       const category = ['club', 'hackathon', 'workshop', 'exam', 'personal'].includes(args.category)
         ? args.category
         : 'club';
-      const info = await db.prepare(`
-        INSERT INTO events (title, category, event_date, event_time, location, rsvp_status, description, created_via)
-        VALUES (?, ?, ?, ?, ?, 'going', ?, ?)
-      `).run(args.title, category, eventDate, args.event_time || '17:00', args.location || 'Main Campus', args.description || '', source);
+      const info = db.prepare(`
+        INSERT INTO events (owner_id, title, category, event_date, event_time, location, rsvp_status, description, created_via)
+        VALUES (?, ?, ?, ?, ?, ?, 'going', ?, ?)
+      `).run(uid, args.title, category, eventDate, args.event_time || '17:00', args.location || 'Main Campus', args.description || '', source);
       return {
         ok: true,
         summary: `Added event "${args.title}" on ${eventDate}`,
@@ -648,12 +552,13 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
 
     case 'list_notes': {
       const q = (args.query || '').trim().toLowerCase();
-      let notes = await db.prepare(`
+      let notes = db.prepare(`
         SELECT n.*, c.code as course_code, c.name as course_name
         FROM notes n
         LEFT JOIN courses c ON n.course_id = c.id
+        WHERE n.owner_id = ?
         ORDER BY n.updated_at DESC
-      `).all();
+      `).all(uid);
       if (q) {
         notes = notes.filter((n) =>
           n.title.toLowerCase().includes(q) ||
@@ -667,32 +572,31 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
     }
 
     case 'create_note': {
-      const course = args.course_query ? await findCourseByQuery(args.course_query) : null;
+      const course = args.course_query ? findCourseByQuery(args.course_query, uid) : null;
       const summary = args.content.length > 140 ? `${args.content.slice(0, 137)}...` : args.content;
-      const moduleNo = Number(args.module) > 0 ? Number(args.module) : null;
-      const info = await db.prepare(`
-        INSERT INTO notes (course_id, title, content, tags, ai_summary, created_via, module)
+      const info = db.prepare(`
+        INSERT INTO notes (owner_id, course_id, title, content, tags, ai_summary, created_via)
         VALUES (?, ?, ?, ?, ?, ?, ?)
-      `).run(course?.id ?? null, args.title, args.content, args.tags || '', summary, source, moduleNo);
+      `).run(uid, course?.id ?? null, args.title, args.content, args.tags || '', summary, source);
       return {
         ok: true,
         summary: `Saved note "${args.title}"`,
         actionBadge: `Saved note: ${args.title}`,
-        data: { id: Number(info.lastInsertRowid), title: args.title, course: course?.code || 'General', module: moduleNo },
+        data: { id: Number(info.lastInsertRowid), title: args.title, course: course?.code || 'General' },
       };
     }
 
     case 'generate_study_plan': {
       const hours = Math.max(1, Number(args.hours_available) || 4);
-      const pending = await db.prepare(`
+      const pending = db.prepare(`
         SELECT a.*, c.code as course_code, c.name as course_name
         FROM assignments a
         LEFT JOIN courses c ON a.course_id = c.id
-        WHERE a.status != 'completed'
+        WHERE a.owner_id = ? AND a.status != 'completed'
         ORDER BY CASE a.priority WHEN 'high' THEN 1 WHEN 'medium' THEN 2 ELSE 3 END, a.due_date ASC
         LIMIT 4
-      `).all();
-      const courses = (await db.prepare('SELECT * FROM courses').all()).map((c) => ({
+      `).all(uid);
+      const courses = db.prepare('SELECT * FROM courses WHERE owner_id = ?').all(uid).map((c) => ({
         ...c,
         ...computeAttendanceStats(c.attended_classes, c.total_classes, targetPct),
       }));
@@ -726,7 +630,7 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
     }
 
     case 'calculate_gpa': {
-      const courses = await db.prepare('SELECT * FROM courses WHERE grade_points IS NOT NULL').all();
+      const courses = db.prepare('SELECT * FROM courses WHERE owner_id = ? AND grade_points IS NOT NULL').all(uid);
       let totalCredits = 0;
       let weighted = 0;
       for (const c of courses) {
@@ -739,62 +643,6 @@ export async function executeTool(name, args = {}, context = { channel: 'web' })
         summary: `Calculated GPA: ${gpa} / 10.0 across ${totalCredits} credits`,
         data: { gpa, totalCredits, courses: courses.map((c) => ({ code: c.code, name: c.name, credits: c.credits, grade_points: c.grade_points })) },
       };
-    }
-
-    case 'check_exam_readiness': {
-      const days = Math.max(1, Number(args.days) || 7);
-      const alerts = await getMaterialAlerts(days);
-      const upcoming = await db.prepare(`
-        SELECT a.title, a.due_date, c.code AS course_code, c.name AS course_name
-        FROM assignments a LEFT JOIN courses c ON a.course_id = c.id
-        WHERE a.type = 'exam' AND a.status != 'completed' AND a.due_date >= ? AND a.due_date <= to_char(?::date + ?::int, 'YYYY-MM-DD')
-        ORDER BY a.due_date ASC
-      `).all(localISODate(), localISODate(), days);
-      return {
-        ok: true,
-        summary: alerts.length ? `${alerts.length} upcoming exam(s) have no study material` : 'All upcoming exams have study material',
-        data: { days, upcomingExams: upcoming, missingMaterial: alerts },
-      };
-    }
-
-    case 'generate_question_bank': {
-      const course = await findCourseByQuery(args.course_query);
-      if (!course) return { ok: false, error: `Could not find a course matching \"${args.course_query}\".` };
-      const notes = await db.prepare('SELECT * FROM notes WHERE course_id = ? ORDER BY id ASC').all(course.id);
-      if (!notes.length) {
-        return {
-          ok: false,
-          noMaterial: true,
-          error: `No study material saved for ${course.code} ${course.name}. Ask the student to send the notes (e.g. \"DSA Module 1: ...\").`,
-          data: { course: `${course.code} ${course.name}` },
-        };
-      }
-      const available = [...new Set(notes.map(detectModule).filter(Boolean))].sort((a, b) => a - b);
-      const wanted = parseModuleRange(args.modules, available);
-      const bank = buildQuestionBank(course, notes, wanted);
-      if (!bank.modules.length) {
-        return {
-          ok: false,
-          noMaterial: true,
-          error: `No material found for the requested module(s) of ${course.code}. Modules with notes: ${available.join(', ') || 'none numbered'}.`,
-          data: { course: `${course.code} ${course.name}`, availableModules: available },
-        };
-      }
-      return {
-        ok: true,
-        summary: `Built question bank for ${course.code} (${bank.modules.length} module(s))`,
-        actionBadge: `Question bank: ${course.code} (${bank.modules.length} modules)`,
-        data: { ...bank, formatted: formatQuestionBank(bank, { whatsapp: context.channel === 'whatsapp' }) },
-      };
-    }
-
-    case 'list_marks': {
-      let marks = await getMarksForStudent(1);
-      if (args.course_query) {
-        const course = await findCourseByQuery(args.course_query);
-        if (course) marks = marks.filter((m) => m.course_id === course.id);
-      }
-      return { ok: true, summary: `Found ${marks.length} graded item(s)`, data: marks };
     }
 
     default:

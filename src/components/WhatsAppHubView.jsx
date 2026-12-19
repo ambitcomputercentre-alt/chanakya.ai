@@ -39,7 +39,7 @@ export default function WhatsAppHubView({ workspace, onRefresh, onOpenSettings }
     setInput('');
     setSending(true);
     try {
-      await api.simulateWhatsApp(trimmed, profile?.whatsapp_number);
+      await api.simulateWhatsApp(trimmed);
       await onRefresh();
     } finally {
       setSending(false);
@@ -56,7 +56,7 @@ export default function WhatsAppHubView({ workspace, onRefresh, onOpenSettings }
   const metaWebhookUrl = `${origin}/api/whatsapp/webhook`;
   const twilioWebhookUrl = `${origin}/api/whatsapp/twilio`;
   const botNumberRaw = (settings?.WHATSAPP_BUSINESS_NUMBER?.preview || '+15550192026').replace(/[^\d]/g, '');
-  const waDeepLink = `https://wa.me/${botNumberRaw}?text=${encodeURIComponent('Hi StudyMate AI, show my classes today!')}`;
+  const waDeepLink = `https://wa.me/${botNumberRaw}?text=${encodeURIComponent('Hi Chanakya, show my classes today!')}`;
   const isMetaLive = settings?.WHATSAPP_ACCESS_TOKEN?.configured && settings?.WHATSAPP_PHONE_NUMBER_ID?.configured;
 
   return (
@@ -72,7 +72,7 @@ export default function WhatsAppHubView({ workspace, onRefresh, onOpenSettings }
               </div>
               <div>
                 <div className="flex items-center gap-1">
-                  <span className="text-sm font-bold">StudyMate AI</span>
+                  <span className="text-sm font-bold">Chanakya</span>
                   <BadgeCheck className="h-4 w-4 text-sky-300" />
                 </div>
                 <p className="text-[11px] text-emerald-100">
@@ -102,7 +102,7 @@ export default function WhatsAppHubView({ workspace, onRefresh, onOpenSettings }
           {/* Chat Canvas */}
           <div className="whatsapp-wallpaper flex-1 space-y-2.5 overflow-y-auto px-3.5 py-4">
             <div className="mx-auto w-fit rounded-lg bg-[#fff5c4] px-3 py-1 text-center text-[10px] font-medium text-slate-700 shadow-2xs">
-              Messages here hit the same StudyMate AI engine &amp; update your college dashboard in real time.
+              Messages here hit the same Chanakya engine &amp; update your college dashboard in real time.
             </div>
 
             {whatsappMessages.map((m) => {
@@ -149,7 +149,7 @@ export default function WhatsAppHubView({ workspace, onRefresh, onOpenSettings }
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
-              placeholder="Message @StudyMate AI..."
+              placeholder="Message @Chanakya..."
               className="flex-1 rounded-full bg-white px-4 py-2 text-sm text-slate-900 outline-none"
             />
             <button
@@ -217,12 +217,7 @@ export default function WhatsAppHubView({ workspace, onRefresh, onOpenSettings }
             </div>
 
             <div className="flex flex-wrap items-center gap-2.5 pt-1">
-              <button
-                onClick={onOpenSettings}
-                className="rounded-xl bg-slate-900 px-3.5 py-2 text-xs font-semibold text-white transition hover:bg-slate-800"
-              >
-                Configure API Keys &amp; WhatsApp Tokens
-              </button>
+              <span className="text-xs text-slate-500">WhatsApp keys are set by the site owner in the server .env file.</span>
               <a
                 href={waDeepLink}
                 target="_blank"
